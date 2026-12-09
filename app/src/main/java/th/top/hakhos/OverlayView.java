@@ -63,6 +63,7 @@ public class OverlayView extends View {
             float h = 40f * dp;
             float y = bt - h - 10f * dp;
             if (y < 8f * dp) y = bt + bs + 10f * dp;
+            if (y + h > getHeight() - 8f * dp) y = 8f * dp;
             float x = Math.max(8f * dp, (getWidth() - w) / 2f);
             cv.drawRoundRect(new RectF(x, y, x + w, y + h), 12f * dp, 12f * dp, bg);
             cv.drawText(banner, x + 14f * dp, y + h * 0.68f, tp);

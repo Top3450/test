@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.Icon;
 import android.hardware.display.DisplayManager;
@@ -53,6 +54,7 @@ public class CaptureService extends Service {
     private CalibView calib;
     private SharedPreferences sp;
     private int sw, sh, dpi;
+    private String orient = "p_";
     private float bl, bt, bs;
     private boolean calibrated;
     private volatile boolean calibrating = false;
@@ -125,12 +127,11 @@ public class CaptureService extends Service {
         exec = Executors.newSingleThreadExecutor();
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
 
-        DisplayMetrics dm = new DisplayMetrics();
-        Display d = ((DisplayManager) getSystemService(DISPLAY_SERVICE)).getDisplay(Display.DEFAULT_DISPLAY);
-        d.getRealMetrics(dm);
-        sw = dm.widthPixels;
-        sh = dm.heightPixels;
-        dpi = dm.densityDpi;
+        readMetrics();
+        if (sp.contains("bs") && !sp.contains("p_bs")) {
+            sp.edit().putFloat("p_bl", sp.getFloat("bl", 0f)).putFloat("p_bt", sp.getFloat("bt", 0f))
+                    .putFloat("p_bs", sp.getFloat("bs", 1f)).remove("bs").apply();
+        }
 
         int code = intent.getIntExtra("code", 0);
         Intent data = intent.getParcelableExtra("data");
@@ -150,14 +151,80 @@ public class CaptureService extends Service {
         wm.addView(overlay, lp(false));
         running = true;
 
-        calibrated = sp.contains("bs");
-        if (calibrated) {
-            bl = sp.getFloat("bl", 0f) * sw;
-            bt = sp.getFloat("bt", 0f) * sh;
-            bs = sp.getFloat("bs", 1f) * sw;
+        if (loadCalib()) {
             overlay.setBoard(bl, bt, bs);
             overlay.show(null, "พร้อมแล้ว เปิดเกมได้เลย");
             bg.postDelayed(tick, 600);
+        } else {
+            startCalibration();
+        }
+    }
+
+    private void readMetrics() {
+        DisplayMetrics dm = new DisplayMetrics();
+        Display d = ((DisplayManager) getSystemService(DISPLAY_SERVICE)).getDisplay(Display.DEFAULT_DISPLAY);
+        d.getRealMetrics(dm);
+        sw = dm.widthPixels;
+        sh = dm.heightPixels;
+        dpi = dm.densityDpi;
+        orient = sw > sh ? "l_" : "p_";
+    }
+
+    private boolean loadCalib() {
+        calibrated = sp.contains(orient + "bs");
+        if (calibrated) {
+            bl = sp.getFloat(orient + "bl", 0f) * sw;
+            bt = sp.getFloat(orient + "bt", 0f) * sh;
+            bs = sp.getFloat(orient + "bs", 1f) * sw;
+        }
+        return calibrated;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        if (running && ui != null) ui.postDelayed(this::onRotate, 300);
+    }
+
+    /** หมุนจอ: ปรับขนาดภาพจับหน้าจอ + overlay และใช้กรอบของแนวนั้น */
+    private void onRotate() {
+        if (!running) return;
+        int ow = sw, oh = sh;
+        readMetrics();
+        if (ow == sw && oh == sh) return;
+        gen++;
+        engine.cancel = true;
+        final int w = sw, h = sh, dd = dpi;
+        bg.post(() -> {
+            try {
+                ImageReader old = reader;
+                reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2);
+                vd.resize(w, h, dd);
+                vd.setSurface(reader.getSurface());
+                if (old != null) old.close();
+            } catch (Throwable t) {
+                Log.e(TAG, "rotate", t);
+            }
+            lastStable = null;
+            pending = null;
+            pendingCount = 0;
+            noBoard = 0;
+        });
+        if (calib != null) {
+            try {
+                wm.removeView(calib);
+            } catch (Throwable ignored) {
+            }
+            calib = null;
+            calibrating = false;
+        }
+        try {
+            wm.updateViewLayout(overlay, lp(false));
+        } catch (Throwable ignored) {
+        }
+        if (loadCalib()) {
+            overlay.setBoard(bl, bt, bs);
+            overlay.show(null, sw > sh ? "แนวนอน พร้อมแล้ว" : "แนวตั้ง พร้อมแล้ว");
         } else {
             startCalibration();
         }
@@ -185,14 +252,16 @@ public class CaptureService extends Service {
         gen++;
         engine.cancel = true;
         overlay.show(null, null);
-        float l = calibrated ? bl : 0f;
-        float s = calibrated ? bs : sw;
-        float t = calibrated ? bt : Math.min(0.2757f * sh, sh - s);
+        boolean land = sw > sh;
+        float s = calibrated ? bs : (land ? sh * 0.85f : sw);
+        float l = calibrated ? bl : (land ? (sw - s) / 2f : 0f);
+        float t = calibrated ? bt : (land ? (sh - s) / 2f : Math.min(0.2757f * sh, sh - s));
         calib = new CalibView(this, l, t, s, (nl, nt, ns) -> {
             bl = nl;
             bt = nt;
             bs = ns;
-            sp.edit().putFloat("bl", bl / sw).putFloat("bt", bt / sh).putFloat("bs", bs / sw).apply();
+            sp.edit().putFloat(orient + "bl", bl / sw).putFloat(orient + "bt", bt / sh)
+                    .putFloat(orient + "bs", bs / sw).apply();
             calibrated = true;
             try {
                 wm.removeView(calib);

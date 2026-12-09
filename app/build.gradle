@@ -10,8 +10,23 @@ android {
         applicationId 'th.top.hakhos'
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName '1.0'
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger())
+        versionName "1.${System.getenv('GITHUB_RUN_NUMBER') ?: '0'}"
+    }
+
+    signingConfigs {
+        fixed {
+            storeFile file('hakhos.keystore')
+            storePassword 'hakhos123'
+            keyAlias 'hakhos'
+            keyPassword 'hakhos123'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.fixed
+        }
     }
 
     compileOptions {
