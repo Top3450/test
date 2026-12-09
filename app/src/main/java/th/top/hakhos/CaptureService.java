@@ -64,7 +64,9 @@ public class CaptureService extends Service {
     private int[] lastStable, pending;
     private int pendingCount, noBoard, noFrame;
     private int[] lastRead;
-    private boolean haveRead;
+    private boolean haveRead, sawGreen;
+    private int lastTurn, pendingTurn, stableTurn;
+    private final SideMapper mapper = new SideMapper();
 
     @Override
     public IBinder onBind(Intent i) {
@@ -213,6 +215,7 @@ public class CaptureService extends Service {
             }
             lastStable = null;
             haveRead = false;
+            mapper.reset();
             pending = null;
             pendingCount = 0;
             noBoard = 0;
@@ -278,6 +281,7 @@ public class CaptureService extends Service {
             calib = null;
             lastStable = null;
             haveRead = false;
+            mapper.reset();
             pending = null;
             pendingCount = 0;
             overlay.setBoard(bl, bt, bs);
@@ -303,19 +307,19 @@ public class CaptureService extends Service {
         if (calibrating || !calibrated || reader == null) return;
         Image img = reader.acquireLatestImage();
         if (img == null) {
-            // จอนิ่ง = ไม่มีเฟรมใหม่ ใช้ผลอ่านล่าสุดซ้ำ ไม่งั้นจะไม่มีวันคำนวณ
-            if (haveRead) handleBoard(lastRead);
+            // จอนิ่ง = ไม่มีเฟรมใหม่ ใช้ผลอ่านล่าสุดซ้ำ
+            if (haveRead) handleBoard(lastRead, lastTurn);
             else if (++noFrame == 6) post(null, "ยังไม่ได้รับภาพหน้าจอ แตะจอ/เลื่อนเกมนิดหนึ่ง");
             return;
         }
         noFrame = 0;
-        int[] b;
+        Scanner.Scan sc;
         try {
             Image.Plane pl = img.getPlanes()[0];
             final ByteBuffer buf = pl.getBuffer();
             final int rs = pl.getRowStride(), ps = pl.getPixelStride();
             final int w = img.getWidth(), h = img.getHeight();
-            b = BoardReader.read((x, y) -> {
+            sc = Scanner.scan((x, y) -> {
                 if (x < 0 || y < 0 || x >= w || y >= h) return 0;
                 int o = y * rs + x * ps;
                 return ((buf.get(o) & 255) << 16) | ((buf.get(o + 1) & 255) << 8) | (buf.get(o + 2) & 255);
@@ -323,38 +327,58 @@ public class CaptureService extends Service {
         } finally {
             img.close();
         }
+        int[] b = sc == null ? null : mapper.map(sc);
+        int turn = 0; // 1 = ตาเรา (เห็นกรอบเขียวรอบหมากเรา), -1 = ไม่ใช่, 0 = ไม่รู้
+        if (sc != null) {
+            boolean anyGreen = false, greenMine = false;
+            for (int i = 0; i < 64; i++) {
+                if (!sc.green[i]) continue;
+                anyGreen = true;
+                if (b[i] > 0) greenMine = true;
+            }
+            if (anyGreen) sawGreen = true;
+            if (sawGreen) turn = greenMine ? 1 : -1;
+        }
         lastRead = b;
+        lastTurn = turn;
         haveRead = true;
         final int[] seenB = b;
         ui.post(() -> {
             if (overlay != null) overlay.setSeen(seenB);
         });
-        handleBoard(b);
+        handleBoard(b, turn);
     }
 
-    private void handleBoard(int[] b) {
+    private void handleBoard(int[] b, int turn) {
         if (b == null) {
             if (++noBoard >= 4 && noBoard % 4 == 0) post(null, "ไม่พบกระดาน: กรอบฟ้าต้องทับกระดานพอดี");
             return;
         }
         noBoard = 0;
-        int[] occ = BoardReader.sign(b);
-        if (pending != null && Arrays.equals(BoardReader.sign(pending), occ)) pendingCount++;
+        int[] occ = b;
+        if (pending != null && Arrays.equals(pending, occ) && pendingTurn == turn) pendingCount++;
         else {
             pending = b;
+            pendingTurn = turn;
             pendingCount = 1;
         }
         if (pendingCount < 2) return;
-        if (lastStable != null && Arrays.equals(BoardReader.sign(lastStable), occ)) return;
+        if (lastStable != null && Arrays.equals(BoardReader.sign(lastStable), occ) && stableTurn == turn) return;
 
         int[] withKings = BoardReader.trackKings(lastStable, pending);
-        boolean myTurn = true;
-        if (lastStable != null) {
-            boolean mineCh = !BoardReader.sameSide(lastStable, occ, 1);
-            boolean oppCh = !BoardReader.sameSide(lastStable, occ, -1);
-            if (mineCh && !oppCh) myTurn = false;
+        boolean myTurn;
+        if (turn != 0) {
+            myTurn = turn > 0;
+        } else {
+            myTurn = true;
+            if (lastStable != null) {
+                boolean mineCh = !BoardReader.sameSide(lastStable, occ, 1);
+                boolean oppCh = !BoardReader.sameSide(lastStable, occ, -1);
+                if (mineCh && !oppCh) myTurn = false;
+            }
         }
         lastStable = withKings;
+        stableTurn = turn;
         gen++;
         engine.cancel = true;
         if (!myTurn) {
@@ -400,8 +424,7 @@ public class CaptureService extends Service {
 
     private static String describe(Engine.Result r) {
         Engine.Move m = r.move;
-        String mv = (m.cap.length > 0 ? "เดิน " + Engine.sq(m.from) + " ✕ " + Engine.sq(m.to)
-                : "เดิน " + Engine.sq(m.from) + " → " + Engine.sq(m.to));
+        String mv = m.cap.length > 0 ? "กิน " + m.cap.length + " ตัว: ชมพู → เหลือง" : "เดิน ชมพู → เหลือง";
         if (r.forced) return mv + " (บังคับ)";
         String ev;
         if (r.score > Engine.WIN - 100) ev = "ชนะแน่";

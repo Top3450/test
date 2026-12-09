@@ -25,11 +25,11 @@ public class OverlayView extends View {
         super(c);
         dp = c.getResources().getDisplayMetrics().density;
         green.setStyle(Paint.Style.STROKE);
-        green.setColor(0xFF2BD66B);
-        green.setStrokeWidth(3.5f * dp);
+        green.setColor(0xFFFF3DF0); // ชมพู: ไม่ชนกับกรอบเขียวของเกม
+        green.setStrokeWidth(2.5f * dp);
         yellow.setStyle(Paint.Style.STROKE);
         yellow.setColor(0xFFFFD21F);
-        yellow.setStrokeWidth(3.5f * dp);
+        yellow.setStrokeWidth(2.5f * dp);
         red.setStyle(Paint.Style.STROKE);
         red.setColor(0xFFFF4D3D);
         red.setStrokeWidth(3.5f * dp);
@@ -71,7 +71,7 @@ public class OverlayView extends View {
                 for (int i = 0; i < 64; i++) {
                     if (seen[i] == 0) continue;
                     dot.setColor(seen[i] > 0 ? 0xFF00E5FF : 0xFFFF3B30);
-                    float x = bl + (i & 7) * cell + cell * 0.1f, y = bt + (i >> 3) * cell + cell * 0.1f;
+                    float x = bl + (i & 7) * cell + cell * 0.9f, y = bt + (i >> 3) * cell + cell * 0.1f;
                     cv.drawCircle(x, y, cell * 0.06f, dot);
                 }
             }
@@ -86,8 +86,11 @@ public class OverlayView extends View {
             float h = 40f * dp;
             float y = bt - h - 10f * dp;
             if (y < 8f * dp) y = bt + bs + 10f * dp;
-            if (y + h > getHeight() - 8f * dp) y = 8f * dp;
             float x = Math.max(8f * dp, (getWidth() - w) / 2f);
+            if (y + h > getHeight() - 8f * dp) { // แนวนอน: วางข้างกระดาน
+                y = 8f * dp;
+                x = bl > w + 16f * dp ? bl - w - 8f * dp : Math.min(getWidth() - w - 8f * dp, bl + bs + 8f * dp);
+            }
             cv.drawRoundRect(new RectF(x, y, x + w, y + h), 12f * dp, 12f * dp, bg);
             cv.drawText(banner, x + 14f * dp, y + h * 0.68f, tp);
         }
@@ -95,7 +98,7 @@ public class OverlayView extends View {
 
     private RectF cellRect(int idx, float cell) {
         int r = idx >> 3, c = idx & 7;
-        float inset = 1f * dp + green.getStrokeWidth() / 2f;
+        float inset = green.getStrokeWidth() / 2f;
         return new RectF(bl + c * cell + inset, bt + r * cell + inset,
                 bl + (c + 1) * cell - inset, bt + (r + 1) * cell - inset);
     }
