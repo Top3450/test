@@ -97,6 +97,11 @@ public class OverlayView extends View {
             if (move.cap.length > 1) step(cv, move.to, cell, move.cap.length);
         }
         if (banner != null) {
+            // ข้อความยาวเกินที่ว่างข้างกระดาน: ย่อตัวอักษรไม่ให้ทับกระดาน
+            tp.setTextSize(17f * dp);
+            float room = Math.max(Math.max(bl, getWidth() - (bl + bs)), Math.min(getWidth(), bs)) - 24f * dp;
+            float tw = tp.measureText(banner) + 28f * dp;
+            if (tw > room && room > 50f * dp) tp.setTextSize(17f * dp * room / tw);
             float w = tp.measureText(banner) + 28f * dp;
             float h = 40f * dp;
             float y = bt - h - 10f * dp;

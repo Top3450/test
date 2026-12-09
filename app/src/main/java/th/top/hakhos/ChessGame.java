@@ -268,9 +268,37 @@ public final class ChessGame {
         update(screen);
     }
 
-    /** อ่านไม่ออกหลายครั้ง: เชื่อชนิดหมากจากรูปแทน */
+    /** อ่านไม่ออกหลายครั้ง: เชื่อชนิดหมากจากรูปแทน (เบี้ยที่อยู่แถวเลื่อนขั้นแล้วให้เป็นหมากเลื่อนขั้น) */
     public void resync(char[] screenLabels) {
-        update(screenLabels);
+        char[] s2 = screenLabels.clone();
+        for (int i = 0; i < 64; i++) {
+            int r = toStd(i) >> 3;
+            if (s2[i] == 'P' && (makruk ? r <= 2 : r == 0)) s2[i] = makruk ? 'M' : 'Q';
+            if (s2[i] == 'p' && (makruk ? r >= 5 : r == 7)) s2[i] = makruk ? 'm' : 'q';
+        }
+        update(s2);
+    }
+
+    /** ตำแหน่งถูกกติกาพอจะส่งเอนจินไหม (กันเอนจินล่ม) */
+    public boolean valid() {
+        int wk = -1, bk = -1, nwk = 0, nbk = 0;
+        for (int i = 0; i < 64; i++) {
+            char p = std[i];
+            if (p == 'K') { wk = i; nwk++; }
+            if (p == 'k') { bk = i; nbk++; }
+            int r = i >> 3;
+            if (p == 'P' && (makruk ? r <= 2 : r == 0 || r == 7)) return false;
+            if (p == 'p' && (makruk ? r >= 5 : r == 0 || r == 7)) return false;
+        }
+        if (nwk != 1 || nbk != 1) return false;
+        // ฝั่งที่เพิ่งเดินต้องไม่ถูกรุกค้างอยู่ (ไม่งั้นฝั่งที่จะเดินกินขุนได้)
+        int target = sideToMove == 'w' ? bk : wk;
+        for (int i = 0; i < 64; i++) {
+            char p = std[i];
+            if (p == '.' || (Character.isUpperCase(p) != (sideToMove == 'w'))) continue;
+            if (canReach(std, i, target, -1)) return false;
+        }
+        return true;
     }
 
     public boolean myTurn() {

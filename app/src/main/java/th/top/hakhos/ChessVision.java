@@ -269,13 +269,25 @@ public final class ChessVision {
     /** อ่านแค่ว่าแต่ละช่องว่าง / หมากขาว ('w') / หมากดำ ('b') — ใช้ติดตามตาเดิน แม่นกว่าการเดาชนิดหมาก */
     public char[] colors(Cell[] cs) {
         char[] out = new char[64];
+        float c0 = (G - 1) / 2f, rad = 0.33f / 0.76f * G;   // รัศมี 0.33 ช่อง (ตัดแสงเรืองขอบหมากออก)
         for (int i = 0; i < 64; i++) {
             if (occScore(cs[i], i) < occThr) { out[i] = '.'; continue; }
-            float[] m = pieceColor(cs[i], i);
-            if (m == null) { out[i] = '.'; continue; }
-            float dw = Math.abs(m[0] - whiteCol[0]) + Math.abs(m[1] - whiteCol[1]) + Math.abs(m[2] - whiteCol[2]);
-            float db = Math.abs(m[0] - blackCol[0]) + Math.abs(m[1] - blackCol[1]) + Math.abs(m[2] - blackCol[2]);
-            out[i] = dw <= db ? 'w' : 'b';
+            int par = ((i >> 3) + (i & 7)) & 1;
+            // ให้แต่ละจุดบนตัวหมากโหวตว่าใกล้สีขาวหรือสีดำ (ทนกับเบี้ยหงายที่ตรงกลางเป็นรู)
+            int vw = 0, vb = 0;
+            for (int y = 0; y < G; y++) {
+                for (int x = 0; x < G; x++) {
+                    if ((x - c0) * (x - c0) + (y - c0) * (y - c0) > rad * rad) continue;
+                    int k = y * G + x, p = cs[i].rgb[k];
+                    if (cdist(p, emptyRgb[par][k]) <= 40) continue;
+                    float r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+                    float dw = Math.abs(r - whiteCol[0]) + Math.abs(g - whiteCol[1]) + Math.abs(b - whiteCol[2]);
+                    float db = Math.abs(r - blackCol[0]) + Math.abs(g - blackCol[1]) + Math.abs(b - blackCol[2]);
+                    if (Math.min(dw, db) > 160) continue;   // สีไม่ใกล้ทั้งสองฝั่ง (เงา, รู, ลวดลาย)
+                    if (dw <= db) vw++; else vb++;
+                }
+            }
+            out[i] = vw + vb == 0 ? '.' : vw >= vb ? 'w' : 'b';
         }
         return out;
     }

@@ -840,6 +840,10 @@ public class CaptureService extends Service {
     }
 
     private void solveChess(int g) {
+        if (!cgame.valid()) {
+            post(null, "อ่านกระดานไม่ชัด รอตาถัดไป…");
+            return;
+        }
         final String fen = cgame.fen(), var = cgame.variant();
         final ChessGame game = cgame;
         post(null, "กำลังคิด…");
