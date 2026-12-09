@@ -325,7 +325,18 @@ public class CaptureService extends Service {
                 autoBusy = false;
                 if (res != null) {
                     saveCalib(res[0], res[1], res[2]);
-                    overlay.show(null, "จัดกรอบอัตโนมัติแล้ว");
+                    boolean chess = sp.getInt("mode", 0) != 0;
+                    overlay.show(null, chess ? "จัดกรอบแล้ว · กำลังจำหมากจากตำแหน่งเริ่ม" : "จัดกรอบอัตโนมัติแล้ว");
+                    if (chess) {
+                        forceLearn = true; // หมากรุก: แตะปุ่มตอนตำแหน่งเริ่ม = สั่งให้จำหมากเลย
+                        lastCells = null;
+                    }
+                    calibrating = false;
+                } else if (sp.getInt("mode", 0) != 0 && calibrated) {
+                    // หากรอบไม่เจอ (เช่นกระดานหมากรุกไทยสีเดียว) แต่มีกรอบเดิม: ใช้กรอบเดิมแล้วจำหมาก
+                    forceLearn = true;
+                    lastCells = null;
+                    overlay.show(null, "ใช้กรอบเดิม · กำลังจำหมาก (ถ้ากรอบเพี้ยน กดค้างปุ่มลอยเพื่อจัดเอง)");
                     calibrating = false;
                 } else if (manualOnFail) {
                     calibrating = false;
@@ -448,6 +459,10 @@ public class CaptureService extends Service {
             }
             calib = null;
             saveCalib(nl, nt, ns);
+            if (sp.getInt("mode", 0) != 0) {
+                forceLearn = true;
+                lastCells = null;
+            }
             overlay.show(null, "บันทึกกรอบแล้ว");
             calibrating = false;
         });
@@ -482,6 +497,9 @@ public class CaptureService extends Service {
         if (mode != 0) {
             try {
                 chessTick(img, mode == 1);
+            } catch (Throwable t) {
+                Log.e(TAG, "chessTick", t);
+                post(null, "หมากรุกผิดพลาด: " + t.getClass().getSimpleName());
             } finally {
                 img.close();
             }
@@ -680,6 +698,7 @@ public class CaptureService extends Service {
     private ChessGame cgame;
     private ChessVision.Cell[] startCells, lastCells;
     private boolean colorConfirmed, atStart;
+    private volatile boolean forceLearn;
     private char[] cPending;
     private int cPendingCount, waitMsg;
     private UciEngine uci;
@@ -706,7 +725,8 @@ public class CaptureService extends Service {
     }
 
     private void chessCells(ChessVision.Cell[] cells, boolean makruk) {
-        boolean isStart = ChessVision.isStart(cells, makruk);
+        boolean isStart = forceLearn || ChessVision.isStart(cells, makruk);
+        forceLearn = false;
         if (isStart && (cgame == null || !atStart || cgame.makruk != makruk)) {
             // เกมใหม่: จำหน้าตาหมากจากตำแหน่งเริ่ม
             int side = sp.getInt("side", 0);
@@ -754,9 +774,8 @@ public class CaptureService extends Service {
                 post(null, "จำสกินนี้ได้ · เริ่มกลางเกม");
                 return;
             }
-            if (waitMsg % 12 == 1) post(null, profiles.isEmpty()
-                    ? "เริ่มเกมใหม่ให้แอพเห็นตำแหน่งเริ่ม เพื่อจำหน้าตาหมาก"
-                    : "ยังไม่รู้จักสกินนี้: เริ่มเกมใหม่ให้แอพจำก่อน");
+            if (waitMsg % 8 == 1) post(null, "ยังไม่จำหมาก (เห็นหมาก ~" + ChessVision.countPieces(cells)
+                    + " ตัว) · ตอนหมากอยู่ตำแหน่งเริ่ม แตะปุ่มลอย ⌖");
             return;
         }
         char[] b = cvis.classify(cells);

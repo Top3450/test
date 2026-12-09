@@ -89,11 +89,30 @@ public final class ChessVision {
         for (int i = 0; i < 64; i++) ord[i] = i;
         Arrays.sort(ord, (a, b) -> Float.compare(cs[b].edge, cs[a].edge));
         float e32 = cs[ord[31]].edge, e33 = cs[ord[32]].edge;
-        if (!(e32 > e33 * 1.6f + 1.5f)) return false;
+        if (!(e32 > e33 * 1.25f + 1f)) return false;
         boolean[] want = new boolean[8];
         for (int r : startRows(makruk)) want[r] = true;
         for (int k = 0; k < 32; k++) if (!want[ord[k] >> 3]) return false;
         return true;
+    }
+
+    /** ประมาณจำนวนหมากบนกระดานจากความคมของขอบ (ใช้แสดงสถานะ) */
+    public static int countPieces(Cell[] cs) {
+        float[] e = new float[64];
+        for (int i = 0; i < 64; i++) e[i] = cs[i].edge;
+        float[] s = e.clone();
+        Arrays.sort(s);
+        float thr = (s[0] + s[63]) / 2f;
+        for (int it = 0; it < 10; it++) {
+            float a = 0, b = 0;
+            int na = 0, nb = 0;
+            for (float v : e) if (v < thr) { a += v; na++; } else { b += v; nb++; }
+            if (na == 0 || nb == 0) break;
+            thr = (a / na + b / nb) / 2f;
+        }
+        int n = 0;
+        for (float v : e) if (v >= thr) n++;
+        return n;
     }
 
     /** ฝั่งล่างเป็นสีขาว (สว่างกว่า) ไหม: เทียบหมากบน-ล่างที่อยู่บนช่องสีเดียวกัน */
