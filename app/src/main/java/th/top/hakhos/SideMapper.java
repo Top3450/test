@@ -38,8 +38,10 @@ public final class SideMapper {
                 mineIs0 = Scanner.dist(cen[0], refMine) + Scanner.dist(cen[1], refOpp)
                         <= Scanner.dist(cen[1], refMine) + Scanner.dist(cen[0], refOpp);
             }
-            refMine = mineIs0 ? cen[0] : cen[1];
-            refOpp = mineIs0 ? cen[1] : cen[0];
+            if (Scanner.dist(cen[0], cen[1]) > 60) { // จำสีเฉพาะตอนแยกได้ชัด
+                refMine = mineIs0 ? cen[0] : cen[1];
+                refOpp = mineIs0 ? cen[1] : cen[0];
+            }
             for (int i = 0; i < 64; i++) {
                 if (lab[i] < 0) continue;
                 b[i] = ((lab[i] == 0) == mineIs0) ? 1 : -1;

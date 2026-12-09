@@ -117,63 +117,81 @@ public final class Scanner {
 
     /**
      * แบ่งหมากเป็น 2 กลุ่มตามสี คืน label 0/1 ต่อช่อง (-1 = ว่าง)
-     * เริ่มจาก init0/init1 (สีที่จำไว้ หรือค่าเฉลี่ยครึ่งล่าง/ครึ่งบน) กันตัวหลุดเดี่ยวๆ ดึงทั้งกลุ่ม
+     * ลองหลายจุดเริ่ม (สีที่จำไว้ / ครึ่งล่าง-ครึ่งบน / สองตัวที่สีต่างกันสุด) แล้วเลือกแบบที่กลุ่มแน่นสุด
+     * กลุ่ม 0 = กลุ่มที่เริ่มจาก init0 (ถ้าผลนั้นถูกเลือก)
      */
     public static int[] cluster(Scan sc, float[][] centroids, float[] init0, float[] init1) {
-        int[] lab = new int[64];
-        java.util.Arrays.fill(lab, -1);
-        int first = -1;
-        for (int i = 0; i < 64; i++) if (sc.occ[i]) { first = i; break; }
-        if (first < 0) return lab;
-        float[] c0, c1;
-        if (init0 != null && init1 != null) {
-            c0 = init0.clone();
-            c1 = init1.clone();
-        } else {
-            float[] lo = new float[4], hi = new float[4];
-            int nlo = 0, nhi = 0;
-            for (int i = 0; i < 64; i++) {
-                if (!sc.occ[i]) continue;
-                if ((i >> 3) >= 4) { for (int k = 0; k < 4; k++) lo[k] += sc.col[i][k]; nlo++; }
-                else { for (int k = 0; k < 4; k++) hi[k] += sc.col[i][k]; nhi++; }
-            }
-            if (nlo > 0 && nhi > 0) {
-                for (int k = 0; k < 4; k++) { lo[k] /= nlo; hi[k] /= nhi; }
-                c0 = lo;
-                c1 = hi;
-            } else {
-                int a = first;
-                float best = -1;
-                for (int i = 0; i < 64; i++) if (sc.occ[i] && dist(sc.col[i], sc.col[first]) > best) { best = dist(sc.col[i], sc.col[first]); a = i; }
-                int b = a;
-                best = -1;
-                for (int i = 0; i < 64; i++) if (sc.occ[i] && dist(sc.col[i], sc.col[a]) > best) { best = dist(sc.col[i], sc.col[a]); b = i; }
-                c0 = sc.col[a].clone();
-                c1 = sc.col[b].clone();
-            }
+        int[] best = null;
+        float bestSse = Float.MAX_VALUE;
+        float[][] bestC = null;
+        java.util.List<float[][]> inits = new java.util.ArrayList<>();
+        if (init0 != null && init1 != null && dist(init0, init1) > 40) inits.add(new float[][]{init0.clone(), init1.clone()});
+        float[] lo = new float[4], hi = new float[4];
+        int nlo = 0, nhi = 0, first = -1;
+        for (int i = 0; i < 64; i++) {
+            if (!sc.occ[i]) continue;
+            if (first < 0) first = i;
+            if ((i >> 3) >= 4) { for (int k = 0; k < 4; k++) lo[k] += sc.col[i][k]; nlo++; }
+            else { for (int k = 0; k < 4; k++) hi[k] += sc.col[i][k]; nhi++; }
         }
-        for (int it = 0; it < 10; it++) {
-            float[] s0 = new float[4], s1 = new float[4];
+        int[] empty = new int[64];
+        java.util.Arrays.fill(empty, -1);
+        if (first < 0) return empty;
+        if (nlo > 0 && nhi > 0) {
+            for (int k = 0; k < 4; k++) { lo[k] /= nlo; hi[k] /= nhi; }
+            inits.add(new float[][]{lo, hi});
+        }
+        int a = first;
+        float d = -1;
+        for (int i = 0; i < 64; i++) if (sc.occ[i] && dist(sc.col[i], sc.col[first]) > d) { d = dist(sc.col[i], sc.col[first]); a = i; }
+        int b = a;
+        d = -1;
+        for (int i = 0; i < 64; i++) if (sc.occ[i] && dist(sc.col[i], sc.col[a]) > d) { d = dist(sc.col[i], sc.col[a]); b = i; }
+        inits.add(new float[][]{sc.col[a].clone(), sc.col[b].clone()});
+
+        for (float[][] in : inits) {
+            float[] c0 = in[0].clone(), c1 = in[1].clone();
+            int[] lab = new int[64];
             int n0 = 0, n1 = 0;
-            for (int i = 0; i < 64; i++) {
-                if (!sc.occ[i]) continue;
-                if (dist(sc.col[i], c0) <= dist(sc.col[i], c1)) {
-                    lab[i] = 0; n0++;
-                    for (int k = 0; k < 4; k++) s0[k] += sc.col[i][k];
-                } else {
-                    lab[i] = 1; n1++;
-                    for (int k = 0; k < 4; k++) s1[k] += sc.col[i][k];
+            for (int it = 0; it < 12; it++) {
+                java.util.Arrays.fill(lab, -1);
+                float[] s0 = new float[4], s1 = new float[4];
+                n0 = 0;
+                n1 = 0;
+                for (int i = 0; i < 64; i++) {
+                    if (!sc.occ[i]) continue;
+                    if (dist(sc.col[i], c0) <= dist(sc.col[i], c1)) {
+                        lab[i] = 0; n0++;
+                        for (int k = 0; k < 4; k++) s0[k] += sc.col[i][k];
+                    } else {
+                        lab[i] = 1; n1++;
+                        for (int k = 0; k < 4; k++) s1[k] += sc.col[i][k];
+                    }
                 }
+                if (n0 > 0) for (int k = 0; k < 4; k++) c0[k] = s0[k] / n0;
+                if (n1 > 0) for (int k = 0; k < 4; k++) c1[k] = s1[k] / n1;
             }
-            if (n0 > 0) for (int k = 0; k < 4; k++) c0[k] = s0[k] / n0;
-            if (n1 > 0) for (int k = 0; k < 4; k++) c1[k] = s1[k] / n1;
+            if (n0 == 0 || n1 == 0) continue;
+            float sse = 0;
+            for (int i = 0; i < 64; i++) if (lab[i] >= 0) sse += dist(sc.col[i], lab[i] == 0 ? c0 : c1);
+            if (sse < bestSse - 1e-3f) {
+                bestSse = sse;
+                best = lab;
+                bestC = new float[][]{c0, c1};
+            }
         }
-        centroids[0] = c0;
-        centroids[1] = c1;
-        if (dist(c0, c1) < 20) {
-            for (int i = 0; i < 64; i++) if (lab[i] == 1) lab[i] = 0;
+        if (best == null || dist(bestC[0], bestC[1]) < 20) {
+            // สีเดียวทั้งกระดาน
+            float[] m = new float[4];
+            int n = 0;
+            for (int i = 0; i < 64; i++) if (sc.occ[i]) { empty[i] = 0; n++; for (int k = 0; k < 4; k++) m[k] += sc.col[i][k]; }
+            for (int k = 0; k < 4; k++) m[k] /= n;
+            centroids[0] = m;
             centroids[1] = null;
+            return empty;
         }
-        return lab;
+        centroids[0] = bestC[0];
+        centroids[1] = bestC[1];
+        return best;
     }
 }
