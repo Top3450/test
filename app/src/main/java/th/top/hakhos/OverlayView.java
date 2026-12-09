@@ -17,6 +17,9 @@ public class OverlayView extends View {
     private float bl, bt, bs;
     private Engine.Move move;
     private String banner;
+    private int[] seen;
+    private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public OverlayView(Context c) {
         super(c);
@@ -34,6 +37,15 @@ public class OverlayView extends View {
         tp.setColor(0xFFFFFFFF);
         tp.setTextSize(17f * dp);
         tp.setFakeBoldText(true);
+        outline.setStyle(Paint.Style.STROKE);
+        outline.setColor(0x9900E5FF);
+        outline.setStrokeWidth(2f * dp);
+    }
+
+    /** ผลที่อ่านได้จากจอ: วาดจุดเล็กที่มุมช่อง (นอกบริเวณที่ใช้อ่านสี) */
+    public void setSeen(int[] b) {
+        seen = b;
+        postInvalidate();
     }
 
     public void setBoard(float l, float t, float s) {
@@ -53,6 +65,17 @@ public class OverlayView extends View {
     protected void onDraw(Canvas cv) {
         super.onDraw(cv);
         float cell = bs / 8f;
+        if (cell > 0) {
+            cv.drawRect(bl, bt, bl + bs, bt + bs, outline);
+            if (seen != null) {
+                for (int i = 0; i < 64; i++) {
+                    if (seen[i] == 0) continue;
+                    dot.setColor(seen[i] > 0 ? 0xFF00E5FF : 0xFFFF3B30);
+                    float x = bl + (i & 7) * cell + cell * 0.1f, y = bt + (i >> 3) * cell + cell * 0.1f;
+                    cv.drawCircle(x, y, cell * 0.06f, dot);
+                }
+            }
+        }
         if (move != null && cell > 0) {
             frame(cv, move.from, cell, green);
             frame(cv, move.to, cell, yellow);

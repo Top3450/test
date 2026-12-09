@@ -325,12 +325,16 @@ public class CaptureService extends Service {
         }
         lastRead = b;
         haveRead = true;
+        final int[] seenB = b;
+        ui.post(() -> {
+            if (overlay != null) overlay.setSeen(seenB);
+        });
         handleBoard(b);
     }
 
     private void handleBoard(int[] b) {
         if (b == null) {
-            if (++noBoard == 4) post(null, "ไม่พบกระดาน: ตั้งกรอบใหม่ในแจ้งเตือน");
+            if (++noBoard >= 4 && noBoard % 4 == 0) post(null, "ไม่พบกระดาน: กรอบฟ้าต้องทับกระดานพอดี");
             return;
         }
         noBoard = 0;
@@ -354,10 +358,16 @@ public class CaptureService extends Service {
         gen++;
         engine.cancel = true;
         if (!myTurn) {
-            post(null, "รอเขาเดิน…");
+            post(null, "รอเขาเดิน… (อ่านได้ " + count(withKings, 1) + " : " + count(withKings, -1) + ")");
             return;
         }
         solve(withKings, gen);
+    }
+
+    private static int count(int[] b, int side) {
+        int n = 0;
+        for (int v : b) if (Integer.signum(v) == side) n++;
+        return n;
     }
 
     private void post(Engine.Move m, String text) {
