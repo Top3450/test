@@ -78,8 +78,23 @@ public class OverlayView extends View {
         }
         if (move != null && cell > 0) {
             frame(cv, move.from, cell, green);
-            frame(cv, move.to, cell, yellow);
             for (int c : move.cap) corners(cv, c, cell);
+            // เส้นทางกินทีละขั้น: ลงช่องถัดจากตัวที่โดนกิน 1 ช่อง แล้วกินต่อ
+            int p = move.from;
+            for (int k = 0; k < move.cap.length; k++) {
+                int c = move.cap[k];
+                int dr = Integer.signum((c >> 3) - (p >> 3)), dc = Integer.signum((c & 7) - (p & 7));
+                int land = ((c >> 3) + dr) * 8 + (c & 7) + dc;
+                if (k < move.cap.length - 1) {
+                    frame(cv, land, cell, yellow);
+                    step(cv, land, cell, k + 1);
+                }
+                arrow(cv, p, land, cell);
+                p = land;
+            }
+            if (move.cap.length == 0) arrow(cv, move.from, move.to, cell);
+            frame(cv, move.to, cell, yellow);
+            if (move.cap.length > 1) step(cv, move.to, cell, move.cap.length);
         }
         if (banner != null) {
             float w = tp.measureText(banner) + 28f * dp;
@@ -105,6 +120,31 @@ public class OverlayView extends View {
 
     private void frame(Canvas cv, int idx, float cell, Paint p) {
         cv.drawRect(cellRect(idx, cell), p);
+    }
+
+    private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint num = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private void arrow(Canvas cv, int a, int b, float cell) {
+        line.setColor(0xCCFFD21F);
+        line.setStrokeWidth(3f * dp);
+        line.setStrokeCap(Paint.Cap.ROUND);
+        float ax = bl + ((a & 7) + 0.5f) * cell, ay = bt + ((a >> 3) + 0.5f) * cell;
+        float bx = bl + ((b & 7) + 0.5f) * cell, by = bt + ((b >> 3) + 0.5f) * cell;
+        // ลากเส้นแค่ช่วงกลาง ไม่ทับกลางช่องที่ใช้อ่านหมาก
+        float dx = bx - ax, dy = by - ay, len = (float) Math.hypot(dx, dy);
+        if (len < 1) return;
+        float off = cell * 0.42f;
+        float sx = ax + dx / len * off, sy = ay + dy / len * off, ex = bx - dx / len * off, ey = by - dy / len * off;
+        if ((ex - sx) * dx + (ey - sy) * dy <= 0) return;
+        cv.drawLine(sx, sy, ex, ey, line);
+    }
+
+    private void step(Canvas cv, int idx, float cell, int n) {
+        num.setColor(0xFFFFD21F);
+        num.setTextSize(cell * 0.22f);
+        num.setFakeBoldText(true);
+        cv.drawText(String.valueOf(n), bl + (idx & 7) * cell + cell * 0.06f, bt + ((idx >> 3) + 1) * cell - cell * 0.06f, num);
     }
 
     private void corners(Canvas cv, int idx, float cell) {
