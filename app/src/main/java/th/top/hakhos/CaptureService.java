@@ -168,6 +168,17 @@ public class CaptureService extends Service {
 
         addBubble();
         bg.post(this::loadProfiles);
+        bg.post(() -> {
+            if (Engine.db != null) return;
+            try (java.io.InputStream in = new java.util.zip.GZIPInputStream(getAssets().open("egdb4.bin.gz"), 1 << 16)) {
+                byte[] t = new byte[EgDb.size()];
+                int off = 0, n;
+                while (off < t.length && (n = in.read(t, off, t.length - off)) > 0) off += n;
+                if (off == t.length) Engine.db = new EgDb(t);
+            } catch (Throwable e) {
+                Log.e(TAG, "egdb", e);
+            }
+        });
         bg.postDelayed(tick, 600);
         if (loadCalib()) {
             overlay.setBoard(bl, bt, bs);
@@ -868,6 +879,8 @@ public class CaptureService extends Service {
         String ev;
         if (r.score > Engine.WIN - 100) ev = "ชนะแน่";
         else if (r.score < -(Engine.WIN - 100)) ev = "เสียเปรียบหนัก";
+        else if (r.score > Engine.DB_WIN - 300) ev = "ชนะแน่ (ตำราท้ายเกม)";
+        else if (r.score < -(Engine.DB_WIN - 300)) ev = "แพ้แน่ (ตำราท้ายเกม) ยื้อให้นานสุด";
         else {
             float v = r.score / 100f;
             ev = v >= 1.5f ? "ได้เปรียบมาก" : v >= 0.5f ? "ได้เปรียบ" : v > -0.5f ? "สูสี" : v > -1.5f ? "เสียเปรียบ" : "เสียเปรียบมาก";

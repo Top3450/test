@@ -222,42 +222,99 @@ public final class Engine {
         return d;
     }
 
-    /* ---------- ประเมินตำแหน่ง (มุมมองฝั่งเรา) ---------- */
+    /* ---------- ประเมินตำแหน่ง (มุมมองฝั่ง +1) ---------- */
     /**
-     * น้ำหนักการประเมิน (ปรับจูนด้วยการให้เอนจินเล่นกับตัวเอง):
-     * 0 ก้าวหน้าต่อแถว, 1 รักษาแถวหลัง, 2 คุมกลาง, 3 ค่าฮอส, 4 หมากริมกระดาน,
-     * 5 ใกล้เข้าฮอส (แถวที่ 2 จากฝั่งเขา), 6 ฮอสอยู่เส้นทแยงยาว, 7 หมากมีเพื่อนคุ้มหลัง
+     * คุณลักษณะของกระดาน (ฝั่ง +1 ลบฝั่ง -1) 25 ค่า:
+     * 0 หมาก, 1 ฮอส, 2-7 หมากที่ก้าวหน้า 1..6 แถว, 8-11 เฝ้าแถวหลังแต่ละช่อง, 12 หมากกลาง, 13 หมากริม,
+     * 14 ฮอสริม, 15 ฮอสบนทแยงหลัก, 16 หมากมีเพื่อนคุ้มหลัง, 17 หมากโดนกินได้ทันที, 18 หมากวิ่งเข้าฮอสได้ไม่มีใครขวาง,
+     * 19 ช่องเดินของหมาก, 20 ช่องเดินของฮอส, 21 นำแล้วแลกหมาก, 22 ฮอสกลางกระดาน, 23 มีฮอสฝ่ายเดียว, 24 หมากเดินไม่ได้
      */
-    // จูนด้วยการเล่นกับตัวเอง: รอบแรก 8,000 เกม (ชนะค่าตั้งต้น 73%), รอบสอง 50,000 เกม (ชนะรอบแรก 56% จาก 300 เกม ลึก 5)
-    public static final int[] DEFAULT_W = {2, 42, 8, 249, -20, 65, -4, -2};
+    public static final int NF = 25;
+    // น้ำหนักหน่วย 1/4 ของ 1% หมาก (หมาก = 400)
+    // จูนจาก 1,083,630 ตำแหน่งในเกมเล่นกับตัวเอง 30,000 เกม: ชนะชุดเดิม 58% (300 เกม ลึก 5)
+    public static final int[] DEFAULT_W = {400, 745, 64, 36, 40, 57, 158, 178, -2, 208, 171, 201, 54, -74,
+            91, 17, -4, -70, 345, -13, 26, -2, -21, 260, -32};
     public int[] w = DEFAULT_W.clone();
+    public static volatile EgDb db;
+    private final int[] fbuf = new int[NF];
 
-    private int evalW(int[] b) {
-        int s = 0;
+    public static void features(int[] b, int[] f) {
+        java.util.Arrays.fill(f, 0);
+        int wm = 0, wk = 0, bm = 0, bk = 0;
         for (int i = 0; i < 64; i++) {
             int v = b[i];
             if (v == 0) continue;
-            int r = i >> 3, c = i & 7, val;
+            int sg = v > 0 ? 1 : -1;
+            int r = i >> 3, c = i & 7;
             if (Math.abs(v) == 1) {
-                int adv = v == 1 ? 7 - r : r;
-                val = 100 + w[0] * adv;
-                if (v == 1 && r == 7) val += w[1];
-                if (v == -1 && r == 0) val += w[1];
-                if (c >= 2 && c <= 5) val += w[2];
-                if (c == 0 || c == 7) val += w[4];
-                if (adv == 6) val += w[5];
-                int br = r + (v == 1 ? 1 : -1);
-                if (br >= 0 && br < 8) {
-                    if ((c > 0 && b[br * 8 + c - 1] == v) || (c < 7 && b[br * 8 + c + 1] == v)) val += w[7];
+                if (sg > 0) wm++; else bm++;
+                f[0] += sg;
+                int adv = sg > 0 ? 7 - r : r;
+                if (adv >= 1 && adv <= 6) f[1 + adv] += sg;
+                if (adv == 0) {
+                    int cc = sg > 0 ? c : 7 - c;   // มองจากฝั่งตัวเอง
+                    f[8 + (cc >> 1)] += sg;
                 }
+                if (c >= 2 && c <= 5) f[12] += sg;
+                if (c == 0 || c == 7) f[13] += sg;
+                int fr = r - sg, br = r + sg;      // แถวหน้า/หลัง
+                if (br >= 0 && br < 8 && ((c > 0 && b[br * 8 + c - 1] * sg > 0) || (c < 7 && b[br * 8 + c + 1] * sg > 0))) f[16] += sg;
+                int mob = 0;
+                boolean hang = false;
+                if (fr >= 0 && fr < 8) {
+                    for (int dc = -1; dc <= 1; dc += 2) {
+                        int fc = c + dc;
+                        if (fc < 0 || fc > 7) continue;
+                        if (b[fr * 8 + fc] == 0) mob++;
+                    }
+                }
+                // ศัตรู (หมากธรรมดา) อยู่ทแยงหน้า และช่องหลังเราว่าง = โดนกินได้
+                for (int dc = -1; dc <= 1; dc += 2) {
+                    int ec = c + dc, lc = c - dc;
+                    if (fr < 0 || fr > 7 || br < 0 || br > 7 || ec < 0 || ec > 7 || lc < 0 || lc > 7) continue;
+                    if (b[fr * 8 + ec] * sg < 0 && b[br * 8 + lc] == 0) hang = true;
+                }
+                if (hang) f[17] += sg;
+                f[19] += sg * mob;
+                if (mob == 0) f[24] += sg;
+                // วิ่งเข้าฮอส: ไม่มีศัตรูในกรวยด้านหน้า
+                boolean clear = true;
+                for (int rr = r - sg, d = 1; rr >= 0 && rr < 8 && clear; rr -= sg, d++) {
+                    for (int cc = Math.max(0, c - d); cc <= Math.min(7, c + d); cc++) if (b[rr * 8 + cc] * sg < 0) { clear = false; break; }
+                }
+                if (clear) f[18] += sg;
             } else {
-                val = w[3];
-                if (r == c || r + c == 7) val += w[6];
+                if (sg > 0) wk++; else bk++;
+                f[1] += sg;
+                if (c == 0 || c == 7 || r == 0 || r == 7) f[14] += sg;
+                if (r == c || r + c == 7) f[15] += sg;
+                if (r >= 2 && r <= 5 && c >= 2 && c <= 5) f[22] += sg;
+                int mob = 0;
+                for (int d = 0; d < 4; d++) {
+                    int rr = r + DR[d], cc = c + DC[d];
+                    while (rr >= 0 && rr < 8 && cc >= 0 && cc < 8 && b[rr * 8 + cc] == 0) { mob++; rr += DR[d]; cc += DC[d]; }
+                }
+                f[20] += sg * mob;
             }
-            s += v > 0 ? val : -val;
         }
-        return s;
+        float mat = (wm - bm) + 2.5f * (wk - bk);
+        int total = wm + wk + bm + bk;
+        f[21] = (int) Math.signum(mat) * (16 - Math.min(16, total));
+        f[23] = (wk > 0 && bk == 0 ? 1 : 0) - (bk > 0 && wk == 0 ? 1 : 0);
     }
+
+    private int evalW(int[] b) {
+        features(b, fbuf);
+        int s = 0;
+        for (int i = 0; i < NF; i++) s += w[i] * fbuf[i];
+        return s >> 2;
+    }
+
+    private boolean defaultRules() {
+        return !backCap && !maxCap && kingNear;
+    }
+
+    public static final int DB_WIN = 50000;
 
     private long hashOf(int[] b, int side) {
         long h = 0;
@@ -273,6 +330,15 @@ public final class Engine {
     private int search(int[] b, int side, int depth, int alpha, int beta, int ply) {
         if ((++nodes & 2047) == 0 && (System.nanoTime() > deadline || cancel)) timeUp = true;
         if (timeUp) return 0;
+        EgDb d = db;
+        if (d != null && ply > 0 && defaultRules() && EgDb.count(b) <= EgDb.MAX_PIECES) {
+            int v = d.probe(b, side);
+            if (v >= 0) {
+                if (v == 0) return 0;
+                if (v < 128) return DB_WIN - ply - v;
+                return -(DB_WIN - ply - (v - 128));
+            }
+        }
         List<Move> mv = genMoves(b, side);
         if (mv.isEmpty()) return -(WIN - ply);
         if (ply >= 80) return side * evalW(b);
@@ -396,6 +462,7 @@ public final class Engine {
             root.add(0, bm);
             if (cb != null) cb.onDepth(d, best, bm);
             if (Math.abs(best) > WIN - 100) break;
+            if (db != null && defaultRules() && EgDb.count(board) <= EgDb.MAX_PIECES && d >= 2) break; // ฐานข้อมูลตอบแน่นอนแล้ว
             long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
             if (minDepth > 0 && elapsedMs >= softMs && doneDepth >= minDepth
                     && !(havePrev && best < prev - 60)) break;
