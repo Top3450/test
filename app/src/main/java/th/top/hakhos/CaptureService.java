@@ -699,6 +699,7 @@ public class CaptureService extends Service {
     private ChessVision.Cell[] startCells, lastCells;
     private boolean colorConfirmed, atStart;
     private volatile boolean forceLearn;
+    private int unexplainedChess;
     private char[] cPending;
     private int cPendingCount, waitMsg;
     private UciEngine uci;
@@ -778,33 +779,45 @@ public class CaptureService extends Service {
                     + " ตัว) · ตอนหมากอยู่ตำแหน่งเริ่ม แตะปุ่มลอย ⌖");
             return;
         }
-        char[] b = cvis.classify(cells);
-        if (cPending != null && Arrays.equals(cPending, b)) cPendingCount++;
+        char[] col = cvis.colors(cells);
+        if (cPending != null && Arrays.equals(cPending, col)) cPendingCount++;
         else {
-            cPending = b;
+            cPending = col;
             cPendingCount = 1;
         }
-        if (cPendingCount != 2 || !ChessGame.plausible(b)) return;
+        if (cPendingCount != 2) return;
         if (atStart && !colorConfirmed) {
             // หมากขาวเดินก่อนเสมอ: ฝั่งที่ขยับก่อนคือฝั่งขาว
             char[] st = labelsFor(cgame);
             boolean bottomMoved = false;
-            for (int i = 32; i < 64; i++) if (st[i] != '.' && b[i] == '.') bottomMoved = true;
+            for (int i = 32; i < 64; i++) if (st[i] != '.' && col[i] == '.') bottomMoved = true;
             if (bottomMoved != cgame.playerWhite) {
                 cgame.playerWhite = bottomMoved;
                 cgame.reset();
                 char[] lab = labelsFor(cgame);
                 cvis.learn(startCells, lab);
                 cgame.update(lab);
-                b = cvis.classify(cells);
-                if (!ChessGame.plausible(b)) return;
+                col = cvis.colors(cells);
             }
             colorConfirmed = true;
         }
-        if (!cgame.update(b)) return;
+        int res = cgame.track(col, cvis.classify(cells));
+        if (res == 0) {
+            unexplainedChess = 0;
+            return;
+        }
+        if (res < 0) {
+            // อธิบายเป็นตาเดินไม่ได้ (เช่นพลาดไป 2 ตา): ถ้านิ่งแบบนี้หลายรอบ เชื่อการอ่านรูปหมาก
+            if (++unexplainedChess < 4) { cPendingCount = 1; return; }
+            char[] lab = cvis.classify(cells);
+            if (!ChessGame.plausible(lab)) { cPendingCount = 1; return; }
+            cgame.resync(lab);
+        }
+        unexplainedChess = 0;
         atStart = false;
-        if (cgame.lastTo >= 0) {
-            cvis.addSample(cells[cgame.lastTo], cgame.lastTo, b[cgame.lastTo]); // ยิ่งเล่นยิ่งจำแม่น
+        char[] b = cgame.screenBoard();
+        if (res > 0 && cgame.lastTo >= 0) {
+            cvis.addSample(cells[cgame.lastTo], cgame.lastTo, b[cgame.lastTo]); // จำหน้าตาจากชนิดที่ติดตามได้ (เช่นเบี้ยหงาย)
             if (++newSamples >= 6) saveProfiles();
         }
         showSeen(b);

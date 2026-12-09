@@ -39,6 +39,7 @@ public final class ChessVision {
     private static final int EXTRA_PER_KIND = 10;
     private int[][] emptyRgb;          // [parity][N]
     private float occThr;
+    private final float[] whiteCol = new float[3], blackCol = new float[3];  // สีเฉลี่ยเนื้อหมากแต่ละฝั่ง
     public boolean learned = false;
 
     /* ---------- อ่านพิกเซล ---------- */
@@ -178,6 +179,16 @@ public final class ChessVision {
         }
         occThr = (maxEmpty + minPiece) / 2f;
         learned = minPiece > maxEmpty;
+        float[] ws = new float[3], bs = new float[3];
+        int wn = 0, bn = 0;
+        for (int i = 0; i < 64; i++) {
+            if (labels[i] == '.') continue;
+            float[] m = pieceColor(cs[i], i);
+            if (m == null) continue;
+            if (Character.isUpperCase(labels[i])) { for (int k = 0; k < 3; k++) ws[k] += m[k]; wn++; }
+            else { for (int k = 0; k < 3; k++) bs[k] += m[k]; bn++; }
+        }
+        for (int k = 0; k < 3; k++) { whiteCol[k] = ws[k] / Math.max(1, wn); blackCol[k] = bs[k] / Math.max(1, bn); }
         baseCount = samples.size();
     }
 
@@ -226,6 +237,36 @@ public final class ChessVision {
         return n == 0 ? 0 : s / (float) n;
     }
 
+    /** สีเฉลี่ยของจุดที่ต่างจากช่องว่าง (เนื้อหมาก) */
+    private float[] pieceColor(Cell c, int i) {
+        int par = ((i >> 3) + (i & 7)) & 1;
+        long r = 0, g = 0, b = 0;
+        int n = 0;
+        for (int k = 0; k < N; k++) {
+            int p = c.rgb[k];
+            if (cdist(p, emptyRgb[par][k]) <= 60) continue;
+            r += (p >> 16) & 255;
+            g += (p >> 8) & 255;
+            b += p & 255;
+            n++;
+        }
+        return n == 0 ? null : new float[]{r / (float) n, g / (float) n, b / (float) n};
+    }
+
+    /** อ่านแค่ว่าแต่ละช่องว่าง / หมากขาว ('w') / หมากดำ ('b') — ใช้ติดตามตาเดิน แม่นกว่าการเดาชนิดหมาก */
+    public char[] colors(Cell[] cs) {
+        char[] out = new char[64];
+        for (int i = 0; i < 64; i++) {
+            if (occScore(cs[i], i) < occThr) { out[i] = '.'; continue; }
+            float[] m = pieceColor(cs[i], i);
+            if (m == null) { out[i] = '.'; continue; }
+            float dw = Math.abs(m[0] - whiteCol[0]) + Math.abs(m[1] - whiteCol[1]) + Math.abs(m[2] - whiteCol[2]);
+            float db = Math.abs(m[0] - blackCol[0]) + Math.abs(m[1] - blackCol[1]) + Math.abs(m[2] - blackCol[2]);
+            out[i] = dw <= db ? 'w' : 'b';
+        }
+        return out;
+    }
+
     /** เรียนเพิ่มจากเกมจริง: เก็บหน้าตาหมากที่อ่านได้ (จำกัดจำนวนต่อชนิด ตัวเก่าสุดออกก่อน) */
     public void addSample(Cell c, int i, char label) {
         if (!learned || label == '.' || label == '?') return;
@@ -256,7 +297,8 @@ public final class ChessVision {
     }
 
     public void save(java.io.DataOutputStream o) throws java.io.IOException {
-        o.writeInt(0x484B4331);
+        o.writeInt(0x484B4332);
+        for (int k = 0; k < 3; k++) { o.writeFloat(whiteCol[k]); o.writeFloat(blackCol[k]); }
         o.writeBoolean(makruk);
         o.writeFloat(occThr);
         for (int par = 0; par < 2; par++) for (int k = 0; k < N; k++) o.writeInt(emptyRgb[par][k]);
@@ -270,8 +312,9 @@ public final class ChessVision {
     }
 
     public static ChessVision load(java.io.DataInputStream in) throws java.io.IOException {
-        if (in.readInt() != 0x484B4331) throw new java.io.IOException("bad profile");
+        if (in.readInt() != 0x484B4332) throw new java.io.IOException("bad profile");
         ChessVision v = new ChessVision();
+        for (int k = 0; k < 3; k++) { v.whiteCol[k] = in.readFloat(); v.blackCol[k] = in.readFloat(); }
         v.makruk = in.readBoolean();
         v.occThr = in.readFloat();
         v.emptyRgb = new int[2][N];

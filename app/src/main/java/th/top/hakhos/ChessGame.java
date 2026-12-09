@@ -124,6 +124,90 @@ public final class ChessGame {
     /** ช่องปลายทางของตาที่เพิ่งเดิน (พิกัดจอ) หรือ -1 */
     public int lastTo = -1;
 
+    private static char colorOf(char p) {
+        return p == '.' ? '.' : Character.isUpperCase(p) ? 'w' : 'b';
+    }
+
+    /** ชนิดหมากที่ช่องบนจอ (ตามที่ติดตามไว้) */
+    public char pieceAtScreen(int screen) {
+        return std == null ? '.' : std[toStd(screen)];
+    }
+
+    /** กระดานตามพิกัดจอ (ตัวอักษรหมาก) */
+    public char[] screenBoard() {
+        char[] o = new char[64];
+        for (int i = 0; i < 64; i++) o[i] = std[toStd(i)];
+        return o;
+    }
+
+    /**
+     * ติดตามตาเดินจาก "สีในแต่ละช่อง" อย่างเดียว ชนิดหมากรู้จากตาก่อนๆ จึงไม่พลาดเพราะอ่านรูปหมากผิด
+     * คืน 0 = ไม่เปลี่ยน, 1 = เดินแล้ว, -1 = อธิบายไม่ได้ (อ่านจอผิด หรือพลาดไปหลายตา)
+     * hint = ชนิดหมากที่อ่านจากรูป ใช้แค่ตอนหมากรุกสากลเลื่อนขั้น
+     */
+    public int track(char[] scrColor, char[] hint) {
+        char[] col = new char[64], hn = new char[64];
+        for (int i = 0; i < 64; i++) { col[toStd(i)] = scrColor[i]; hn[toStd(i)] = hint[i]; }
+        java.util.List<Integer> diff = new java.util.ArrayList<>();
+        for (int i = 0; i < 64; i++) if (colorOf(std[i]) != col[i]) diff.add(i);
+        if (diff.isEmpty()) return 0;
+        for (int pass = 0; pass < 2; pass++) {
+            char c = pass == 0 ? sideToMove : (sideToMove == 'w' ? 'b' : 'w');
+            java.util.List<Integer> from = new java.util.ArrayList<>(), to = new java.util.ArrayList<>(), lost = new java.util.ArrayList<>();
+            boolean bad = false;
+            for (int i : diff) {
+                char was = colorOf(std[i]), now = col[i];
+                if (was == c && now == '.') from.add(i);
+                else if (now == c) to.add(i);
+                else if (was != '.' && was != c && now == '.') lost.add(i);   // en passant
+                else bad = true;
+            }
+            if (bad) continue;
+            if (from.size() == 1 && to.size() == 1 && lost.size() <= 1) {
+                applyTracked(from.get(0), to.get(0), lost.isEmpty() ? -1 : lost.get(0), hn);
+                return 1;
+            }
+            if (!makruk && from.size() == 2 && to.size() == 2 && lost.isEmpty()) {   // เข้าป้อม
+                int kf = -1, kt = -1, rf = -1, rt = -1;
+                for (int f : from) { if (Character.toLowerCase(std[f]) == 'k') kf = f; else rf = f; }
+                if (kf >= 0 && rf >= 0) {
+                    for (int t : to) { if (Math.abs((t & 7) - (kf & 7)) == 2) kt = t; else rt = t; }
+                    if (kt >= 0 && rt >= 0) {
+                        std[rt] = std[rf];
+                        std[rf] = '.';
+                        applyTracked(kf, kt, -1, hn);
+                        return 1;
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
+    private void applyTracked(int from, int to, int lostSq, char[] hint) {
+        char[] n = std.clone();
+        char p = n[from];
+        n[from] = '.';
+        if (lostSq >= 0) n[lostSq] = '.';
+        int tr = to >> 3;
+        if (makruk) {
+            if (p == 'P' && tr <= 2) p = 'M';          // เบี้ยถึงแถว 6 = เบี้ยหงาย (เดินแบบเม็ด)
+            if (p == 'p' && tr >= 5) p = 'm';
+        } else {
+            if (p == 'P' && tr == 0) p = "QRBN".indexOf(hint[to]) >= 0 ? hint[to] : 'Q';
+            if (p == 'p' && tr == 7) p = "qrbn".indexOf(hint[to]) >= 0 ? hint[to] : 'q';
+        }
+        n[to] = p;
+        char[] screen = new char[64];
+        for (int i = 0; i < 64; i++) screen[toScreen(i)] = n[i];
+        update(screen);
+    }
+
+    /** อ่านไม่ออกหลายครั้ง: เชื่อชนิดหมากจากรูปแทน */
+    public void resync(char[] screenLabels) {
+        update(screenLabels);
+    }
+
     public boolean myTurn() {
         return (sideToMove == 'w') == playerWhite;
     }
