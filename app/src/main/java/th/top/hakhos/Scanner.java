@@ -115,20 +115,43 @@ public final class Scanner {
         return d;
     }
 
-    /** แบ่งหมากเป็น 2 กลุ่มตามสี คืน label 0/1 ต่อช่อง (-1 = ว่าง) และจุดศูนย์กลางสี */
-    public static int[] cluster(Scan sc, float[][] centroids) {
+    /**
+     * แบ่งหมากเป็น 2 กลุ่มตามสี คืน label 0/1 ต่อช่อง (-1 = ว่าง)
+     * เริ่มจาก init0/init1 (สีที่จำไว้ หรือค่าเฉลี่ยครึ่งล่าง/ครึ่งบน) กันตัวหลุดเดี่ยวๆ ดึงทั้งกลุ่ม
+     */
+    public static int[] cluster(Scan sc, float[][] centroids, float[] init0, float[] init1) {
         int[] lab = new int[64];
         java.util.Arrays.fill(lab, -1);
         int first = -1;
         for (int i = 0; i < 64; i++) if (sc.occ[i]) { first = i; break; }
         if (first < 0) return lab;
-        int a = first;
-        float best = -1;
-        for (int i = 0; i < 64; i++) if (sc.occ[i] && dist(sc.col[i], sc.col[first]) > best) { best = dist(sc.col[i], sc.col[first]); a = i; }
-        int b = a;
-        best = -1;
-        for (int i = 0; i < 64; i++) if (sc.occ[i] && dist(sc.col[i], sc.col[a]) > best) { best = dist(sc.col[i], sc.col[a]); b = i; }
-        float[] c0 = sc.col[a].clone(), c1 = sc.col[b].clone();
+        float[] c0, c1;
+        if (init0 != null && init1 != null) {
+            c0 = init0.clone();
+            c1 = init1.clone();
+        } else {
+            float[] lo = new float[4], hi = new float[4];
+            int nlo = 0, nhi = 0;
+            for (int i = 0; i < 64; i++) {
+                if (!sc.occ[i]) continue;
+                if ((i >> 3) >= 4) { for (int k = 0; k < 4; k++) lo[k] += sc.col[i][k]; nlo++; }
+                else { for (int k = 0; k < 4; k++) hi[k] += sc.col[i][k]; nhi++; }
+            }
+            if (nlo > 0 && nhi > 0) {
+                for (int k = 0; k < 4; k++) { lo[k] /= nlo; hi[k] /= nhi; }
+                c0 = lo;
+                c1 = hi;
+            } else {
+                int a = first;
+                float best = -1;
+                for (int i = 0; i < 64; i++) if (sc.occ[i] && dist(sc.col[i], sc.col[first]) > best) { best = dist(sc.col[i], sc.col[first]); a = i; }
+                int b = a;
+                best = -1;
+                for (int i = 0; i < 64; i++) if (sc.occ[i] && dist(sc.col[i], sc.col[a]) > best) { best = dist(sc.col[i], sc.col[a]); b = i; }
+                c0 = sc.col[a].clone();
+                c1 = sc.col[b].clone();
+            }
+        }
         for (int it = 0; it < 10; it++) {
             float[] s0 = new float[4], s1 = new float[4];
             int n0 = 0, n1 = 0;
@@ -147,7 +170,7 @@ public final class Scanner {
         }
         centroids[0] = c0;
         centroids[1] = c1;
-        if (dist(c0, c1) < 50) {
+        if (dist(c0, c1) < 20) {
             for (int i = 0; i < 64; i++) if (lab[i] == 1) lab[i] = 0;
             centroids[1] = null;
         }

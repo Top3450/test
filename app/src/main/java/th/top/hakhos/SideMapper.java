@@ -11,7 +11,9 @@ public final class SideMapper {
 
     public int[] map(Scanner.Scan sc) {
         float[][] cen = new float[2][];
-        int[] lab = Scanner.cluster(sc, cen);
+        int[] lab = Scanner.cluster(sc, cen, refMine, refOpp); // กลุ่ม 0 เริ่มจากสีฝั่งเรา
+        int[] gr = new int[2];
+        for (int i = 0; i < 64; i++) if (lab[i] >= 0 && sc.green[i]) gr[lab[i]]++;
         int[] b = new int[64];
         double[] rowSum = new double[2];
         int[] n = new int[2];
@@ -28,7 +30,9 @@ public final class SideMapper {
             boolean startPos = n[0] == 12 && n[1] == 12
                     && ((minRow[0] >= 5 && maxRow[1] <= 2) || (minRow[1] >= 5 && maxRow[0] <= 2));
             boolean mineIs0;
-            if (refMine == null || refOpp == null || startPos) {
+            if (gr[0] != gr[1]) {
+                mineIs0 = gr[0] > gr[1]; // เกมวาดกรอบเขียวรอบหมากเราเท่านั้น
+            } else if (refMine == null || refOpp == null || startPos) {
                 mineIs0 = rowSum[0] / n[0] > rowSum[1] / n[1];
             } else {
                 mineIs0 = Scanner.dist(cen[0], refMine) + Scanner.dist(cen[1], refOpp)
