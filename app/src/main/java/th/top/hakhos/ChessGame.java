@@ -79,6 +79,10 @@ public final class ChessGame {
         for (int i = 0; i < 64; i++) n[toStd(i)] = screen[i];
         if (std == null) {
             std = n;
+            cK = !makruk && n[60] == 'K' && n[63] == 'R';
+            cQ = !makruk && n[60] == 'K' && n[56] == 'R';
+            ck = !makruk && n[4] == 'k' && n[7] == 'r';
+            cq = !makruk && n[4] == 'k' && n[0] == 'r';
             return true;
         }
         if (java.util.Arrays.equals(std, n)) return false;
@@ -108,6 +112,7 @@ public final class ChessGame {
             int mid = ((from >> 3) + (to >> 3)) / 2 * 8 + (from & 7);
             ep = sqName(mid);
         }
+        lastTo = to >= 0 ? toScreen(to) : -1;
         if (mover != 0) {
             if (mover == 'b') fullmove++;
             sideToMove = mover == 'w' ? 'b' : 'w';
@@ -115,6 +120,9 @@ public final class ChessGame {
         std = n;
         return true;
     }
+
+    /** ช่องปลายทางของตาที่เพิ่งเดิน (พิกัดจอ) หรือ -1 */
+    public int lastTo = -1;
 
     public boolean myTurn() {
         return (sideToMove == 'w') == playerWhite;

@@ -33,6 +33,10 @@ public final class ChessVision {
     }
 
     private final List<Sample> samples = new ArrayList<>();
+    private int baseCount;              // ตัวอย่างจากตำแหน่งเริ่ม (ไม่ลบทิ้ง)
+    public float lastAvgDist;           // ความต่างเฉลี่ยตอนอ่านล่าสุด (ยิ่งน้อยยิ่งมั่นใจ)
+    public boolean makruk;
+    private static final int EXTRA_PER_KIND = 10;
     private int[][] emptyRgb;          // [parity][N]
     private float occThr;
     public boolean learned = false;
@@ -155,6 +159,7 @@ public final class ChessVision {
         }
         occThr = (maxEmpty + minPiece) / 2f;
         learned = minPiece > maxEmpty;
+        baseCount = samples.size();
     }
 
     private float occScore(Cell c, int i) {
@@ -202,9 +207,74 @@ public final class ChessVision {
         return n == 0 ? 0 : s / (float) n;
     }
 
+    /** เรียนเพิ่มจากเกมจริง: เก็บหน้าตาหมากที่อ่านได้ (จำกัดจำนวนต่อชนิด ตัวเก่าสุดออกก่อน) */
+    public void addSample(Cell c, int i, char label) {
+        if (!learned || label == '.' || label == '?') return;
+        int par = ((i >> 3) + (i & 7)) & 1;
+        int n = 0, oldest = -1;
+        for (int k = baseCount; k < samples.size(); k++) {
+            Sample s = samples.get(k);
+            if (s.label == label && s.par == par) {
+                if (oldest < 0) oldest = k;
+                n++;
+            }
+        }
+        if (n >= EXTRA_PER_KIND) samples.remove(oldest);
+        samples.add(new Sample(c.gray.clone(), label, par));
+    }
+
+    /** ตัวอย่างชุดนี้อ่านตำแหน่งเริ่มของอีกชุดได้ถูกหมดไหม (= สกินเดียวกัน) */
+    public boolean sameSkin(Cell[] startCells, char[] labels) {
+        return learned && java.util.Arrays.equals(classify(startCells), labels);
+    }
+
+    /** รวมตัวอย่างที่เรียนเพิ่มจากชุดเก่าเข้ามา */
+    public void mergeExtras(ChessVision old) {
+        for (int k = old.baseCount; k < old.samples.size(); k++) {
+            Sample s = old.samples.get(k);
+            samples.add(new Sample(s.f, s.label, s.par));
+        }
+    }
+
+    public void save(java.io.DataOutputStream o) throws java.io.IOException {
+        o.writeInt(0x484B4331);
+        o.writeBoolean(makruk);
+        o.writeFloat(occThr);
+        for (int par = 0; par < 2; par++) for (int k = 0; k < N; k++) o.writeInt(emptyRgb[par][k]);
+        o.writeInt(baseCount);
+        o.writeInt(samples.size());
+        for (Sample s : samples) {
+            o.writeChar(s.label);
+            o.writeByte(s.par);
+            for (int k = 0; k < N; k++) o.writeByte(s.f[k]);
+        }
+    }
+
+    public static ChessVision load(java.io.DataInputStream in) throws java.io.IOException {
+        if (in.readInt() != 0x484B4331) throw new java.io.IOException("bad profile");
+        ChessVision v = new ChessVision();
+        v.makruk = in.readBoolean();
+        v.occThr = in.readFloat();
+        v.emptyRgb = new int[2][N];
+        for (int par = 0; par < 2; par++) for (int k = 0; k < N; k++) v.emptyRgb[par][k] = in.readInt();
+        v.baseCount = in.readInt();
+        int n = in.readInt();
+        for (int j = 0; j < n; j++) {
+            char label = in.readChar();
+            int par = in.readByte();
+            int[] f = new int[N];
+            for (int k = 0; k < N; k++) f[k] = in.readByte() & 255;
+            v.samples.add(new Sample(f, label, par));
+        }
+        v.learned = true;
+        return v;
+    }
+
     /** อ่านทั้งกระดาน คืนตัวอักษรต่อช่องบนจอ */
     public char[] classify(Cell[] cs) {
         char[] out = new char[64];
+        float distSum = 0;
+        int distN = 0;
         for (int i = 0; i < 64; i++) {
             if (occScore(cs[i], i) < occThr) {
                 out[i] = '.';
@@ -222,7 +292,10 @@ public final class ChessVision {
                 }
             }
             out[i] = lab;
+            distSum += best;
+            distN++;
         }
+        lastAvgDist = distN == 0 ? Float.MAX_VALUE : distSum / distN;
         return out;
     }
 }

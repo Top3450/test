@@ -72,7 +72,7 @@ public class MainActivity extends Activity {
         root.addView(label("ฉันเล่นฝ่าย (หมากรุก)"));
         root.addView(spinner(new String[]{"อัตโนมัติ (ฝั่งล่างจอ)", "ขาว", "ดำ"}, "side", new int[]{0, 1, 2}, 0));
         TextView chessHelp = new TextView(this);
-        chessHelp.setText("หมากรุก: เปิดแอพก่อนเริ่มเกม แอพจะจำหน้าตาหมากจากตำแหน่งเริ่ม ใช้ได้ทุกแอพทุกสกิน");
+        chessHelp.setText("หมากรุก: ครั้งแรกของแต่ละสกิน ให้แอพเห็นตำแหน่งเริ่มเกม แอพจะจำหน้าตาหมากเก็บไว้ในเครื่อง ครั้งต่อไปเปิดกลางเกมได้ และยิ่งเล่นยิ่งอ่านแม่น");
         chessHelp.setPadding(0, dp(4), 0, dp(8));
         root.addView(chessHelp);
 

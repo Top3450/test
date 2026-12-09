@@ -223,7 +223,16 @@ public final class Engine {
     }
 
     /* ---------- ประเมินตำแหน่ง (มุมมองฝั่งเรา) ---------- */
-    private static int evalW(int[] b) {
+    /**
+     * น้ำหนักการประเมิน (ปรับจูนด้วยการให้เอนจินเล่นกับตัวเอง):
+     * 0 ก้าวหน้าต่อแถว, 1 รักษาแถวหลัง, 2 คุมกลาง, 3 ค่าฮอส, 4 หมากริมกระดาน,
+     * 5 ใกล้เข้าฮอส (แถวที่ 2 จากฝั่งเขา), 6 ฮอสอยู่เส้นทแยงยาว, 7 หมากมีเพื่อนคุ้มหลัง
+     */
+    // ค่าจากการจูน SPSA 4,000 รอบ: ชนะค่าเดิม 73% (300 เกม ลึก 5) และ 72% (80 เกม ลึก 7)
+    public static final int[] DEFAULT_W = {4, 49, 7, 270, -15, 70, 0, 0};
+    public int[] w = DEFAULT_W.clone();
+
+    private int evalW(int[] b) {
         int s = 0;
         for (int i = 0; i < 64; i++) {
             int v = b[i];
@@ -231,12 +240,19 @@ public final class Engine {
             int r = i >> 3, c = i & 7, val;
             if (Math.abs(v) == 1) {
                 int adv = v == 1 ? 7 - r : r;
-                val = 100 + 6 * adv;
-                if (v == 1 && r == 7) val += 10;
-                if (v == -1 && r == 0) val += 10;
-                if (c >= 2 && c <= 5) val += 2;
+                val = 100 + w[0] * adv;
+                if (v == 1 && r == 7) val += w[1];
+                if (v == -1 && r == 0) val += w[1];
+                if (c >= 2 && c <= 5) val += w[2];
+                if (c == 0 || c == 7) val += w[4];
+                if (adv == 6) val += w[5];
+                int br = r + (v == 1 ? 1 : -1);
+                if (br >= 0 && br < 8) {
+                    if ((c > 0 && b[br * 8 + c - 1] == v) || (c < 7 && b[br * 8 + c + 1] == v)) val += w[7];
+                }
             } else {
-                val = 330;
+                val = w[3];
+                if (r == c || r + c == 7) val += w[6];
             }
             s += v > 0 ? val : -val;
         }

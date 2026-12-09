@@ -167,6 +167,7 @@ public class CaptureService extends Service {
         running = true;
 
         addBubble();
+        bg.post(this::loadProfiles);
         bg.postDelayed(tick, 600);
         if (loadCalib()) {
             overlay.setBoard(bl, bt, bs);
@@ -592,7 +593,79 @@ public class CaptureService extends Service {
     }
 
     /* ======================= โหมดหมากรุก ======================= */
-    private final ChessVision cvis = new ChessVision();
+    private ChessVision cvis = new ChessVision();
+    private final java.util.List<ChessVision> profiles = new java.util.ArrayList<>();
+    private int newSamples;
+
+    /* ---------- คลังหน้าตาหมากที่จำไว้ (เก็บลงเครื่อง ใช้ข้ามเกม) ---------- */
+    private java.io.File profDir() {
+        java.io.File d = new java.io.File(getFilesDir(), "profiles");
+        d.mkdirs();
+        return d;
+    }
+
+    private void loadProfiles() {
+        profiles.clear();
+        java.io.File[] fs = profDir().listFiles();
+        if (fs == null) return;
+        java.util.Arrays.sort(fs);
+        for (java.io.File f : fs) {
+            try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.BufferedInputStream(new java.io.FileInputStream(f)))) {
+                profiles.add(ChessVision.load(in));
+            } catch (Throwable t) {
+                f.delete();
+            }
+        }
+    }
+
+    private void saveProfiles() {
+        java.io.File dir = profDir();
+        java.io.File[] old = dir.listFiles();
+        if (old != null) for (java.io.File f : old) f.delete();
+        for (int i = 0; i < profiles.size(); i++) {
+            java.io.File f = new java.io.File(dir, String.format(java.util.Locale.US, "p%02d.bin", i));
+            try (java.io.DataOutputStream o = new java.io.DataOutputStream(new java.io.BufferedOutputStream(new java.io.FileOutputStream(f)))) {
+                profiles.get(i).save(o);
+            } catch (Throwable t) {
+                Log.e(TAG, "saveProfiles", t);
+            }
+        }
+        newSamples = 0;
+    }
+
+    /** เปิดกลางเกม: ลองทุกสกินที่เคยจำ เลือกอันที่อ่านแล้วสมเหตุสมผลและเหมือนสุด */
+    private boolean tryProfiles(ChessVision.Cell[] cells, boolean makruk) {
+        ChessVision best = null;
+        char[] bestB = null;
+        float bestD = Float.MAX_VALUE;
+        for (ChessVision p : profiles) {
+            if (p.makruk != makruk) continue;
+            char[] b = p.classify(cells);
+            if (!ChessGame.plausible(b)) continue;
+            if (p.lastAvgDist < bestD) {
+                bestD = p.lastAvgDist;
+                best = p;
+                bestB = b;
+            }
+        }
+        if (best == null) return false;
+        cvis = best;
+        cgame = new ChessGame(makruk);
+        int side = sp.getInt("side", 0);
+        boolean kBottom = false;
+        for (int i = 32; i < 64; i++) if (bestB[i] == 'K') kBottom = true;
+        cgame.playerWhite = side == 0 ? kBottom : side == 1;
+        cgame.reset();
+        cgame.update(bestB);
+        cgame.sideToMove = cgame.playerWhite ? 'w' : 'b'; // ไม่รู้ว่าตาใคร: สมมติเป็นตาเรา
+        colorConfirmed = true;
+        atStart = false;
+        cPending = null;
+        showSeen(bestB);
+        gen++;
+        solveChess(gen);
+        return true;
+    }
     private ChessGame cgame;
     private ChessVision.Cell[] startCells, lastCells;
     private boolean colorConfirmed, atStart;
@@ -631,7 +704,23 @@ public class CaptureService extends Service {
             colorConfirmed = side != 0;
             cgame.reset();
             char[] lab = labelsFor(cgame);
-            cvis.learn(cells, lab);
+            ChessVision fresh = new ChessVision();
+            fresh.makruk = makruk;
+            fresh.learn(cells, lab);
+            if (fresh.learned) {
+                // สกินเดิมที่เคยจำ: รวมของที่เรียนเพิ่มไว้ แล้วแทนที่อันเก่า
+                for (java.util.Iterator<ChessVision> it = profiles.iterator(); it.hasNext(); ) {
+                    ChessVision old = it.next();
+                    if (old.makruk == makruk && old.sameSkin(cells, lab)) {
+                        fresh.mergeExtras(old);
+                        it.remove();
+                    }
+                }
+                profiles.add(0, fresh);
+                while (profiles.size() > 8) profiles.remove(profiles.size() - 1);
+                saveProfiles();
+            }
+            cvis = fresh;
             startCells = cells;
             cgame.update(lab);
             atStart = true;
@@ -649,7 +738,14 @@ public class CaptureService extends Service {
             return;
         }
         if (cgame == null || !cvis.learned) {
-            if (++waitMsg % 12 == 1) post(null, "เริ่มเกมใหม่ให้แอพเห็นตำแหน่งเริ่ม เพื่อจำหน้าตาหมาก");
+            ++waitMsg;
+            if (waitMsg % 8 == 1 && tryProfiles(cells, makruk)) {
+                post(null, "จำสกินนี้ได้ · เริ่มกลางเกม");
+                return;
+            }
+            if (waitMsg % 12 == 1) post(null, profiles.isEmpty()
+                    ? "เริ่มเกมใหม่ให้แอพเห็นตำแหน่งเริ่ม เพื่อจำหน้าตาหมาก"
+                    : "ยังไม่รู้จักสกินนี้: เริ่มเกมใหม่ให้แอพจำก่อน");
             return;
         }
         char[] b = cvis.classify(cells);
@@ -677,6 +773,10 @@ public class CaptureService extends Service {
         }
         if (!cgame.update(b)) return;
         atStart = false;
+        if (cgame.lastTo >= 0) {
+            cvis.addSample(cells[cgame.lastTo], cgame.lastTo, b[cgame.lastTo]); // ยิ่งเล่นยิ่งจำแม่น
+            if (++newSamples >= 6) saveProfiles();
+        }
         showSeen(b);
         gen++;
         if (uci != null) uci.stop();
@@ -797,6 +897,7 @@ public class CaptureService extends Service {
         } catch (Throwable ignored) {
         }
         if (uci != null) uci.close();
+        if (newSamples > 0) try { saveProfiles(); } catch (Throwable ignored) { }
         if (exec != null) exec.shutdownNow();
         if (ht != null) ht.quitSafely();
         super.onDestroy();
