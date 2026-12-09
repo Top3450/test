@@ -14,6 +14,8 @@ public final class Scanner {
         public int count;
     }
 
+    public static float[] DEBUG;
+
     private Scanner() {
     }
 
@@ -89,7 +91,8 @@ public final class Scanner {
                         }
                     }
                 }
-                if (tot > 0 && diff >= tot * 0.35f) {
+                if (DEBUG != null && tot > 0) DEBUG[i] = diff / (float) tot;
+                if (tot > 0 && diff >= tot * 0.6f) { // หมากจริง ≥0.76, ช่องว่าง ≤0.3
                     sc.occ[i] = true;
                     sc.col[i] = new float[]{sr / (float) diff, sg / (float) diff, sb / (float) diff, 300f * sat / diff};
                     sc.count++;

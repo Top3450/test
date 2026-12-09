@@ -66,7 +66,7 @@ public class CaptureService extends Service {
     private int pendingCount, noBoard, noFrame;
     private int[] lastRead;
     private boolean haveRead, sawGreen;
-    private int lastTurn, pendingTurn, stableTurn;
+    private int lastTurn, pendingTurn, stableTurn, unmatched;
     private final SideMapper mapper = new SideMapper();
 
     @Override
@@ -450,7 +450,7 @@ public class CaptureService extends Service {
             } catch (Throwable t) {
                 Log.e(TAG, "tick", t);
             }
-            if (running) bg.postDelayed(this, 500);
+            if (running) bg.postDelayed(this, 250);
         }
     };
 
@@ -512,11 +512,30 @@ public class CaptureService extends Service {
             pending = b;
             pendingTurn = turn;
             pendingCount = 1;
+            unmatched = 0;
         }
         if (pendingCount < 2) return;
-        if (lastStable != null && Arrays.equals(BoardReader.sign(lastStable), occ) && stableTurn == turn) return;
+        boolean sameBoard = lastStable != null && Arrays.equals(BoardReader.sign(lastStable), occ);
+        if (sameBoard && stableTurn == turn) return;
 
-        int[] withKings = BoardReader.trackKings(lastStable, pending);
+        int[] withKings;
+        if (lastStable == null) {
+            withKings = BoardReader.trackKings(null, pending);
+        } else if (sameBoard) {
+            withKings = lastStable;
+        } else {
+            // กระดานใหม่ต้องเกิดจากการเดินตามกติกา 1–2 ตา ไม่งั้นเป็นภาพหลอก (แอนิเมชัน/เอฟเฟกต์เกม)
+            int[] legal = matchLegal(lastStable, occ);
+            if (legal != null) {
+                withKings = legal;
+                unmatched = 0;
+            } else if (++unmatched >= 10) {
+                withKings = BoardReader.trackKings(lastStable, pending); // นิ่งนาน ~2.5 วิ: เชื่อภาพ
+                unmatched = 0;
+            } else {
+                return;
+            }
+        }
         boolean myTurn;
         if (turn != 0) {
             myTurn = turn > 0;
@@ -539,6 +558,28 @@ public class CaptureService extends Service {
         solve(withKings, gen);
     }
 
+    private int[] matchLegal(int[] prev, int[] occ) {
+        engine.backCap = sp.getBoolean("backCap", false);
+        engine.maxCap = sp.getBoolean("maxCap", false);
+        engine.kingNear = sp.getBoolean("kingNear", true);
+        for (int side = 1; side >= -1; side -= 2) {
+            for (Engine.Move m : engine.genMoves(prev, side)) {
+                int[] b1 = Engine.applyMove(prev, m);
+                if (Arrays.equals(BoardReader.sign(b1), occ)) return b1;
+            }
+        }
+        for (int side = 1; side >= -1; side -= 2) {
+            for (Engine.Move m : engine.genMoves(prev, side)) {
+                int[] b1 = Engine.applyMove(prev, m);
+                for (Engine.Move m2 : engine.genMoves(b1, -side)) {
+                    int[] b2 = Engine.applyMove(b1, m2);
+                    if (Arrays.equals(BoardReader.sign(b2), occ)) return b2;
+                }
+            }
+        }
+        return null;
+    }
+
     private static int count(int[] b, int side) {
         int n = 0;
         for (int v : b) if (Integer.signum(v) == side) n++;
@@ -558,9 +599,9 @@ public class CaptureService extends Service {
                 engine.backCap = sp.getBoolean("backCap", false);
                 engine.maxCap = sp.getBoolean("maxCap", false);
                 engine.kingNear = sp.getBoolean("kingNear", true);
-                int soft = sp.getInt("ms", 3000);
-                int minD = sp.getBoolean("deep", true) ? 10 : 0;
-                Engine.Result r = engine.run(board, 1, soft, minD, 20000, null);
+                int depth = sp.getInt("depth", 10);
+                // หยุดทันทีที่คิดถึงความลึกที่ตั้ง (เกิน 10 วิ ใช้ผลที่ดีที่สุดที่มี)
+                Engine.Result r = engine.run(board, 1, 0, depth, 10000, null);
                 if (g != gen) return;
                 if (r.none) {
                     post(null, "ไม่มีทางเดิน");

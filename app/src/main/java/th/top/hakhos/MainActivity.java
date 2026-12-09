@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private SharedPreferences sp;
     private boolean pendingReset;
     private TextView status;
-    private final int[] msValues = {1000, 3000, 6000, 15000};
+    private final int[] depthValues = {8, 10, 12};
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -90,19 +90,19 @@ public class MainActivity extends Activity {
         root.addView(stop);
 
         TextView t2 = new TextView(this);
-        t2.setText("เวลาคิด");
+        t2.setText("ความเร็ว/ความลึกในการคิด");
         t2.setPadding(0, dp(12), 0, 0);
         root.addView(t2);
         Spinner sp1 = new Spinner(this);
         sp1.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
-                new String[]{"1 วินาที", "3 วินาที", "6 วินาที", "15 วินาที"}));
-        int cur = sp.getInt("ms", 3000), sel = 1;
-        for (int i = 0; i < msValues.length; i++) if (msValues[i] == cur) sel = i;
+                new String[]{"เร็ว (8 ตา)", "ปกติ (10 ตา)", "ลึก (12 ตา)"}));
+        int cur = sp.getInt("depth", 10), sel = 1;
+        for (int i = 0; i < depthValues.length; i++) if (depthValues[i] == cur) sel = i;
         sp1.setSelection(sel);
         sp1.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
-                sp.edit().putInt("ms", msValues[pos]).apply();
+                sp.edit().putInt("depth", depthValues[pos]).apply();
             }
 
             @Override
@@ -111,7 +111,6 @@ public class MainActivity extends Activity {
         });
         root.addView(sp1);
 
-        check(root, "คิดลึกอย่างน้อย 10 ตา (กันพลาด)", "deep", true);
         check(root, "ฮอสกินแล้วลงช่องหลังตัวที่โดน 1 ช่อง", "kingNear", true);
         check(root, "หมากธรรมดากินถอยหลังได้", "backCap", false);
         check(root, "บังคับกินให้ได้มากที่สุด", "maxCap", false);

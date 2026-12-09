@@ -167,12 +167,14 @@ public final class Engine {
     public List<Move> genMoves(int[] board, int side) {
         List<Move> out = new ArrayList<>();
         int[] cur = new int[16];
+        int[] b = board.clone();
+        boolean[] capd = new boolean[64];
         for (int s = 0; s < 64; s++) {
             int v = board[s];
             if (v * side <= 0) continue;
-            int[] b = board.clone();
             b[s] = 0;
-            dfs(b, new boolean[64], side, Math.abs(v) == 2, s >> 3, s & 7, cur, 0, out, s);
+            dfs(b, capd, side, Math.abs(v) == 2, s >> 3, s & 7, cur, 0, out, s);
+            b[s] = v;
         }
         if (!out.isEmpty()) {
             if (maxCap) {
