@@ -46,6 +46,7 @@ public final class Engine {
     public boolean maxCap = false;
     public boolean kingNear = true;
     public volatile boolean cancel = false;
+    public boolean extend = true;   // ขยายการคิดในสายบังคับกิน
 
     public static final int WIN = 100000;
     public static final int INF = 1000000;
@@ -342,7 +343,9 @@ public final class Engine {
         List<Move> mv = genMoves(b, side);
         if (mv.isEmpty()) return -(WIN - ply);
         if (ply >= 80) return side * evalW(b);
-        if (depth <= 0 && (mv.get(0).cap.length == 0 || depth < -8)) return side * evalW(b);
+        if (depth <= 0 && (mv.get(0).cap.length == 0 || depth < -24)) return side * evalW(b);
+        // ตาบังคับ (มีทางเดินเดียว เช่นโดนบังคับกิน) ไม่นับเป็นความลึก: มองทะลุคอมโบ "ยอมเสีย 1 กิน 2" ได้ถึงปลายสาย
+        if (extend && depth > 0 && mv.size() == 1 && ply < 40) depth++; // ไล่ดูการกินต่อเนื่องจนจบ (สูงสุด 24 ตา)
         int alpha0 = alpha, beta0 = beta;
         long key = hashOf(b, side);
         int ix = (int) (key & (TT_SIZE - 1));
