@@ -1,0 +1,344 @@
+package th.top.hakhos;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.Icon;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.view.Display;
+import android.view.Gravity;
+import android.view.WindowManager;
+
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** จับภาพหน้าจอ -> อ่านกระดาน -> คิดตาเดิน -> วาด overlay */
+public class CaptureService extends Service {
+    public static final String ACTION_START = "th.top.hakhos.START";
+    public static final String ACTION_STOP = "th.top.hakhos.STOP";
+    public static final String ACTION_CALIB = "th.top.hakhos.CALIB";
+    public static volatile boolean running = false;
+
+    private static final String TAG = "hakhos";
+    private static final String CH = "hakhos";
+    private static final int NOTIF_ID = 77;
+
+    private MediaProjection mp;
+    private VirtualDisplay vd;
+    private ImageReader reader;
+    private HandlerThread ht;
+    private Handler bg, ui;
+    private WindowManager wm;
+    private OverlayView overlay;
+    private CalibView calib;
+    private SharedPreferences sp;
+    private int sw, sh, dpi;
+    private float bl, bt, bs;
+    private boolean calibrated;
+    private volatile boolean calibrating = false;
+    private final Engine engine = new Engine();
+    private ExecutorService exec;
+    private volatile int gen = 0;
+    private int[] lastStable, pending;
+    private int pendingCount, noBoard;
+
+    @Override
+    public IBinder onBind(Intent i) {
+        return null;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String a = intent == null ? null : intent.getAction();
+        if (ACTION_STOP.equals(a)) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_CALIB.equals(a)) {
+            if (running) ui.post(this::startCalibration);
+            return START_NOT_STICKY;
+        }
+        if (ACTION_START.equals(a) && !running) {
+            startForegroundCompat();
+            try {
+                begin(intent);
+            } catch (Throwable t) {
+                Log.e(TAG, "begin failed", t);
+                stopSelf();
+            }
+            return START_NOT_STICKY;
+        }
+        return START_NOT_STICKY;
+    }
+
+    private PendingIntent pi(String action, int code) {
+        Intent i = new Intent(this, CaptureService.class).setAction(action);
+        return PendingIntent.getService(this, code, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private void startForegroundCompat() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CH, "ตาเดินหมากฮอส", NotificationManager.IMPORTANCE_LOW));
+        Notification.Builder nb = new Notification.Builder(this, CH)
+                .setContentTitle("กำลังอ่านหน้าจอหมากฮอส")
+                .setContentText("เปิดเกมแล้วดูกรอบไฮไลต์ตาเดิน")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setOngoing(true);
+        nb.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "หยุด", pi(ACTION_STOP, 1)).build());
+        nb.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(this, android.R.drawable.ic_menu_edit), "ตั้งกรอบใหม่", pi(ACTION_CALIB, 2)).build());
+        Notification n = nb.build();
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        } else {
+            startForeground(NOTIF_ID, n);
+        }
+    }
+
+    private void begin(Intent intent) {
+        sp = getSharedPreferences("cfg", MODE_PRIVATE);
+        ui = new Handler(Looper.getMainLooper());
+        ht = new HandlerThread("hakhos-cap");
+        ht.start();
+        bg = new Handler(ht.getLooper());
+        exec = Executors.newSingleThreadExecutor();
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+
+        DisplayMetrics dm = new DisplayMetrics();
+        Display d = ((DisplayManager) getSystemService(DISPLAY_SERVICE)).getDisplay(Display.DEFAULT_DISPLAY);
+        d.getRealMetrics(dm);
+        sw = dm.widthPixels;
+        sh = dm.heightPixels;
+        dpi = dm.densityDpi;
+
+        int code = intent.getIntExtra("code", 0);
+        Intent data = intent.getParcelableExtra("data");
+        MediaProjectionManager m = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+        mp = m.getMediaProjection(code, data);
+        mp.registerCallback(new MediaProjection.Callback() {
+            @Override
+            public void onStop() {
+                ui.post(() -> stopSelf());
+            }
+        }, ui);
+        reader = ImageReader.newInstance(sw, sh, PixelFormat.RGBA_8888, 2);
+        vd = mp.createVirtualDisplay("hakhos", sw, sh, dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, bg);
+
+        overlay = new OverlayView(this);
+        wm.addView(overlay, lp(false));
+        running = true;
+
+        calibrated = sp.contains("bs");
+        if (calibrated) {
+            bl = sp.getFloat("bl", 0f) * sw;
+            bt = sp.getFloat("bt", 0f) * sh;
+            bs = sp.getFloat("bs", 1f) * sw;
+            overlay.setBoard(bl, bt, bs);
+            overlay.show(null, "พร้อมแล้ว เปิดเกมได้เลย");
+            bg.postDelayed(tick, 600);
+        } else {
+            startCalibration();
+        }
+    }
+
+    private WindowManager.LayoutParams lp(boolean touchable) {
+        int fl = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        if (!touchable) fl |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(sw, sh,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, fl, PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.TOP | Gravity.START;
+        p.x = 0;
+        p.y = 0;
+        if (Build.VERSION.SDK_INT >= 28) {
+            p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        return p;
+    }
+
+    private void startCalibration() {
+        if (calib != null) return;
+        calibrating = true;
+        gen++;
+        engine.cancel = true;
+        overlay.show(null, null);
+        float l = calibrated ? bl : 0f;
+        float s = calibrated ? bs : sw;
+        float t = calibrated ? bt : Math.min(0.2757f * sh, sh - s);
+        calib = new CalibView(this, l, t, s, (nl, nt, ns) -> {
+            bl = nl;
+            bt = nt;
+            bs = ns;
+            sp.edit().putFloat("bl", bl / sw).putFloat("bt", bt / sh).putFloat("bs", bs / sw).apply();
+            calibrated = true;
+            try {
+                wm.removeView(calib);
+            } catch (Throwable ignored) {
+            }
+            calib = null;
+            lastStable = null;
+            pending = null;
+            pendingCount = 0;
+            overlay.setBoard(bl, bt, bs);
+            overlay.show(null, "บันทึกกรอบแล้ว");
+            calibrating = false;
+        });
+        wm.addView(calib, lp(true));
+    }
+
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                doTick();
+            } catch (Throwable t) {
+                Log.e(TAG, "tick", t);
+            }
+            if (running) bg.postDelayed(this, 500);
+        }
+    };
+
+    private void doTick() {
+        if (calibrating || !calibrated || reader == null) return;
+        Image img = reader.acquireLatestImage();
+        if (img == null) return;
+        int[] b;
+        try {
+            Image.Plane pl = img.getPlanes()[0];
+            final ByteBuffer buf = pl.getBuffer();
+            final int rs = pl.getRowStride(), ps = pl.getPixelStride();
+            final int w = img.getWidth(), h = img.getHeight();
+            b = BoardReader.read((x, y) -> {
+                if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+                int o = y * rs + x * ps;
+                return ((buf.get(o) & 255) << 16) | ((buf.get(o + 1) & 255) << 8) | (buf.get(o + 2) & 255);
+            }, bl, bt, bs);
+        } finally {
+            img.close();
+        }
+        handleBoard(b);
+    }
+
+    private void handleBoard(int[] b) {
+        if (b == null) {
+            if (++noBoard == 4) post(null, "ไม่พบกระดาน (ตรวจกรอบ)");
+            return;
+        }
+        noBoard = 0;
+        int[] occ = BoardReader.sign(b);
+        if (pending != null && Arrays.equals(BoardReader.sign(pending), occ)) pendingCount++;
+        else {
+            pending = b;
+            pendingCount = 1;
+        }
+        if (pendingCount < 2) return;
+        if (lastStable != null && Arrays.equals(BoardReader.sign(lastStable), occ)) return;
+
+        int[] withKings = BoardReader.trackKings(lastStable, pending);
+        boolean myTurn = true;
+        if (lastStable != null) {
+            boolean mineCh = !BoardReader.sameSide(lastStable, occ, 1);
+            boolean oppCh = !BoardReader.sameSide(lastStable, occ, -1);
+            if (mineCh && !oppCh) myTurn = false;
+        }
+        lastStable = withKings;
+        gen++;
+        engine.cancel = true;
+        if (!myTurn) {
+            post(null, "รอเขาเดิน…");
+            return;
+        }
+        solve(withKings, gen);
+    }
+
+    private void post(Engine.Move m, String text) {
+        ui.post(() -> {
+            if (overlay != null) overlay.show(m, text);
+        });
+    }
+
+    private void solve(int[] board, int g) {
+        post(null, "กำลังคิด…");
+        exec.submit(() -> {
+            try {
+                engine.backCap = sp.getBoolean("backCap", false);
+                engine.maxCap = sp.getBoolean("maxCap", false);
+                engine.kingNear = sp.getBoolean("kingNear", true);
+                int soft = sp.getInt("ms", 3000);
+                int minD = sp.getBoolean("deep", true) ? 10 : 0;
+                Engine.Result r = engine.run(board, 1, soft, minD, 20000, null);
+                if (g != gen) return;
+                if (r.none) {
+                    post(null, "ไม่มีทางเดิน");
+                    return;
+                }
+                post(r.move, describe(r));
+            } catch (Throwable t) {
+                Log.e(TAG, "solve", t);
+            }
+        });
+    }
+
+    private static String describe(Engine.Result r) {
+        Engine.Move m = r.move;
+        String mv = (m.cap.length > 0 ? "เดิน " + Engine.sq(m.from) + " ✕ " + Engine.sq(m.to)
+                : "เดิน " + Engine.sq(m.from) + " → " + Engine.sq(m.to));
+        if (r.forced) return mv + " (บังคับ)";
+        String ev;
+        if (r.score > Engine.WIN - 100) ev = "ชนะแน่";
+        else if (r.score < -(Engine.WIN - 100)) ev = "เสียเปรียบหนัก";
+        else {
+            float v = r.score / 100f;
+            ev = v >= 1.5f ? "ได้เปรียบมาก" : v >= 0.5f ? "ได้เปรียบ" : v > -0.5f ? "สูสี" : v > -1.5f ? "เสียเปรียบ" : "เสียเปรียบมาก";
+        }
+        return mv + " · " + ev + " · ลึก " + r.depth;
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        gen++;
+        engine.cancel = true;
+        try {
+            if (bg != null) bg.removeCallbacksAndMessages(null);
+            if (overlay != null) wm.removeView(overlay);
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (calib != null) wm.removeView(calib);
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (vd != null) vd.release();
+            if (reader != null) reader.close();
+            if (mp != null) mp.stop();
+        } catch (Throwable ignored) {
+        }
+        if (exec != null) exec.shutdownNow();
+        if (ht != null) ht.quitSafely();
+        super.onDestroy();
+    }
+}

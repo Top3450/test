@@ -1,0 +1,145 @@
+package th.top.hakhos;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+public class MainActivity extends Activity {
+    private static final int REQ_MP = 1, REQ_NOTIF = 2;
+    private SharedPreferences sp;
+    private final int[] msValues = {1000, 3000, 6000, 15000};
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private CheckBox check(LinearLayout root, String text, final String key, boolean def) {
+        CheckBox cb = new CheckBox(this);
+        cb.setText(text);
+        cb.setChecked(sp.getBoolean(key, def));
+        cb.setOnCheckedChangeListener((v, on) -> sp.edit().putBoolean(key, on).apply());
+        root.addView(cb);
+        return cb;
+    }
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        sp = getSharedPreferences("cfg", MODE_PRIVATE);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(24), dp(16), dp(24));
+
+        TextView title = new TextView(this);
+        title.setText("หมากฮอส ตาเดิน");
+        title.setTextSize(24);
+        root.addView(title);
+
+        TextView help = new TextView(this);
+        help.setText("1) กด เริ่ม แล้วอนุญาตจับหน้าจอ (เลือก \"ทั้งหน้าจอ\")\n"
+                + "2) ครั้งแรกจะให้ลากกรอบทับกระดาน แล้วกด ตกลง\n"
+                + "3) เปิดเกม ตาของเรา แอพจะไฮไลต์ช่อง เขียว = หมากที่ควรเดิน, เหลือง = ช่องที่ไป, มุมแดง = หมากที่กิน\n"
+                + "ใช้กับบอท/โหมดฝึกเท่านั้น อย่าใช้แข่งกับผู้เล่นจริง");
+        help.setPadding(0, dp(8), 0, dp(8));
+        root.addView(help);
+
+        Button start = new Button(this);
+        start.setText("เริ่ม");
+        start.setOnClickListener(v -> startFlow(false));
+        root.addView(start);
+
+        Button calib = new Button(this);
+        calib.setText("ตั้งกรอบกระดานใหม่");
+        calib.setOnClickListener(v -> {
+            if (CaptureService.running) {
+                startService(new Intent(this, CaptureService.class).setAction(CaptureService.ACTION_CALIB));
+                moveTaskToBack(true);
+            } else {
+                startFlow(true);
+            }
+        });
+        root.addView(calib);
+
+        Button stop = new Button(this);
+        stop.setText("หยุด");
+        stop.setOnClickListener(v -> startService(new Intent(this, CaptureService.class).setAction(CaptureService.ACTION_STOP)));
+        root.addView(stop);
+
+        TextView t2 = new TextView(this);
+        t2.setText("เวลาคิด");
+        t2.setPadding(0, dp(12), 0, 0);
+        root.addView(t2);
+        Spinner sp1 = new Spinner(this);
+        sp1.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"1 วินาที", "3 วินาที", "6 วินาที", "15 วินาที"}));
+        int cur = sp.getInt("ms", 3000), sel = 1;
+        for (int i = 0; i < msValues.length; i++) if (msValues[i] == cur) sel = i;
+        sp1.setSelection(sel);
+        sp1.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                sp.edit().putInt("ms", msValues[pos]).apply();
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> p) {
+            }
+        });
+        root.addView(sp1);
+
+        check(root, "คิดลึกอย่างน้อย 10 ตา (กันพลาด)", "deep", true);
+        check(root, "ฮอสกินแล้วลงช่องหลังตัวที่โดน 1 ช่อง", "kingNear", true);
+        check(root, "หมากธรรมดากินถอยหลังได้", "backCap", false);
+        check(root, "บังคับกินให้ได้มากที่สุด", "maxCap", false);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(root);
+        setContentView(sv);
+    }
+
+    private void startFlow(boolean resetCalib) {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "เปิดสิทธิ์ \"แสดงทับแอพอื่น\" แล้วกด เริ่ม อีกครั้ง", Toast.LENGTH_LONG).show();
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+        }
+        if (resetCalib) sp.edit().remove("bs").apply();
+        MediaProjectionManager m = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+        startActivityForResult(m.createScreenCaptureIntent(), REQ_MP);
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_MP && res == RESULT_OK && data != null) {
+            Intent i = new Intent(this, CaptureService.class)
+                    .setAction(CaptureService.ACTION_START)
+                    .putExtra("code", res)
+                    .putExtra("data", data);
+            startForegroundService(i);
+            Toast.makeText(this, "เริ่มแล้ว เปิดเกมได้เลย", Toast.LENGTH_SHORT).show();
+            moveTaskToBack(true);
+        }
+    }
+}

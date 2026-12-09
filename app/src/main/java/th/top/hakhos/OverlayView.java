@@ -1,0 +1,95 @@
+package th.top.hakhos;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.view.View;
+
+/** วาดกรอบไฮไลต์ตาเดินทับเกม (วาดที่ขอบช่องเท่านั้น เพื่อไม่ให้รบกวนการอ่านสีหมาก) */
+public class OverlayView extends View {
+    private final Paint green = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint yellow = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint red = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final float dp;
+    private float bl, bt, bs;
+    private Engine.Move move;
+    private String banner;
+
+    public OverlayView(Context c) {
+        super(c);
+        dp = c.getResources().getDisplayMetrics().density;
+        green.setStyle(Paint.Style.STROKE);
+        green.setColor(0xFF2BD66B);
+        green.setStrokeWidth(3.5f * dp);
+        yellow.setStyle(Paint.Style.STROKE);
+        yellow.setColor(0xFFFFD21F);
+        yellow.setStrokeWidth(3.5f * dp);
+        red.setStyle(Paint.Style.STROKE);
+        red.setColor(0xFFFF4D3D);
+        red.setStrokeWidth(3.5f * dp);
+        bg.setColor(0xDD1B1410);
+        tp.setColor(0xFFFFFFFF);
+        tp.setTextSize(17f * dp);
+        tp.setFakeBoldText(true);
+    }
+
+    public void setBoard(float l, float t, float s) {
+        bl = l;
+        bt = t;
+        bs = s;
+        postInvalidate();
+    }
+
+    public void show(Engine.Move m, String text) {
+        move = m;
+        banner = text;
+        postInvalidate();
+    }
+
+    @Override
+    protected void onDraw(Canvas cv) {
+        super.onDraw(cv);
+        float cell = bs / 8f;
+        if (move != null && cell > 0) {
+            frame(cv, move.from, cell, green);
+            frame(cv, move.to, cell, yellow);
+            for (int c : move.cap) corners(cv, c, cell);
+        }
+        if (banner != null) {
+            float w = tp.measureText(banner) + 28f * dp;
+            float h = 40f * dp;
+            float y = bt - h - 10f * dp;
+            if (y < 8f * dp) y = bt + bs + 10f * dp;
+            float x = Math.max(8f * dp, (getWidth() - w) / 2f);
+            cv.drawRoundRect(new RectF(x, y, x + w, y + h), 12f * dp, 12f * dp, bg);
+            cv.drawText(banner, x + 14f * dp, y + h * 0.68f, tp);
+        }
+    }
+
+    private RectF cellRect(int idx, float cell) {
+        int r = idx >> 3, c = idx & 7;
+        float inset = 1f * dp + green.getStrokeWidth() / 2f;
+        return new RectF(bl + c * cell + inset, bt + r * cell + inset,
+                bl + (c + 1) * cell - inset, bt + (r + 1) * cell - inset);
+    }
+
+    private void frame(Canvas cv, int idx, float cell, Paint p) {
+        cv.drawRect(cellRect(idx, cell), p);
+    }
+
+    private void corners(Canvas cv, int idx, float cell) {
+        RectF r = cellRect(idx, cell);
+        float L = 12f * dp;
+        cv.drawLine(r.left, r.top, r.left + L, r.top, red);
+        cv.drawLine(r.left, r.top, r.left, r.top + L, red);
+        cv.drawLine(r.right, r.top, r.right - L, r.top, red);
+        cv.drawLine(r.right, r.top, r.right, r.top + L, red);
+        cv.drawLine(r.left, r.bottom, r.left + L, r.bottom, red);
+        cv.drawLine(r.left, r.bottom, r.left, r.bottom - L, red);
+        cv.drawLine(r.right, r.bottom, r.right - L, r.bottom, red);
+        cv.drawLine(r.right, r.bottom, r.right, r.bottom - L, red);
+    }
+}
