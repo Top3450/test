@@ -73,6 +73,12 @@ public class OverlayView extends View {
                     dot.setColor(seen[i] > 0 ? 0xFF00E5FF : 0xFFFF3B30);
                     float x = bl + (i & 7) * cell + cell * 0.9f, y = bt + (i >> 3) * cell + cell * 0.1f;
                     cv.drawCircle(x, y, cell * 0.06f, dot);
+                    if (Math.abs(seen[i]) == 2) {   // แอพคิดว่าตัวนี้เป็นฮอส: วงแหวนรอบจุด
+                        dot.setStyle(Paint.Style.STROKE);
+                        dot.setStrokeWidth(cell * 0.025f);
+                        cv.drawCircle(x, y, cell * 0.11f, dot);
+                        dot.setStyle(Paint.Style.FILL);
+                    }
                 }
             }
         }

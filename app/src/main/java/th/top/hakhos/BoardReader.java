@@ -92,19 +92,10 @@ public final class BoardReader {
      * ตามรอยฮอสจากกระดานก่อนหน้า: ฮอสที่ย้ายตำแหน่งยังเป็นฮอส, หมากถึงแถวสุดท้ายกลายเป็นฮอส
      */
     public static int[] trackKings(int[] prev, int[] cur) {
+        // ฮอสมาได้ทางเดียวคือเดินถึงแถวสุดท้าย (การเดินที่ตามรอยได้ใส่ฮอสให้เองใน Engine.applyMove)
+        // ที่นี่จึงคงฮอสไว้เฉพาะช่องเดิมที่ยังเป็นฝั่งเดิม ไม่เดาย้ายฮอสข้ามช่อง (เคยทำให้หมากธรรมดากลายเป็นฮอสผิดๆ)
         int[] out = cur.clone();
         if (prev != null) {
-            for (int side = -1; side <= 1; side += 2) {
-                List<Integer> appeared = new ArrayList<>(), gone = new ArrayList<>();
-                for (int i = 0; i < 64; i++) {
-                    boolean pc = Integer.signum(cur[i]) == side, pp = Integer.signum(prev[i]) == side;
-                    if (pc && !pp) appeared.add(i);
-                    if (!pc && pp) gone.add(i);
-                }
-                if (appeared.size() == 1 && gone.size() == 1 && Math.abs(prev[gone.get(0)]) == 2) {
-                    out[appeared.get(0)] = 2 * side;
-                }
-            }
             for (int i = 0; i < 64; i++) {
                 if (cur[i] != 0 && Integer.signum(cur[i]) == Integer.signum(prev[i]) && Math.abs(prev[i]) == 2) {
                     out[i] = 2 * Integer.signum(cur[i]);

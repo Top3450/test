@@ -534,10 +534,12 @@ public class CaptureService extends Service {
         lastRead = b;
         lastTurn = turn;
         haveRead = true;
-        final int[] seenB = b;
-        ui.post(() -> {
-            if (overlay != null) overlay.setSeen(seenB);
-        });
+        if (lastStable == null) {
+            final int[] seenB = b;
+            ui.post(() -> {
+                if (overlay != null) overlay.setSeen(seenB);
+            });
+        }
         handleBoard(b, turn);
     }
 
@@ -590,6 +592,10 @@ public class CaptureService extends Service {
         }
         lastStable = withKings;
         stableTurn = turn;
+        final int[] seenK = withKings;
+        ui.post(() -> {
+            if (overlay != null) overlay.setSeen(seenK);
+        });
         gen++;
         engine.cancel = true;
         if (!myTurn) {
