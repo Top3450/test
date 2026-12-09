@@ -67,6 +67,15 @@ public class MainActivity extends Activity {
         status.setPadding(0, 0, 0, dp(8));
         root.addView(status);
 
+        root.addView(label("เกม"));
+        root.addView(spinner(new String[]{"หมากฮอส", "หมากรุกไทย", "หมากรุกสากล"}, "mode", new int[]{0, 1, 2}, 0));
+        root.addView(label("ฉันเล่นฝ่าย (หมากรุก)"));
+        root.addView(spinner(new String[]{"อัตโนมัติ (ฝั่งล่างจอ)", "ขาว", "ดำ"}, "side", new int[]{0, 1, 2}, 0));
+        TextView chessHelp = new TextView(this);
+        chessHelp.setText("หมากรุก: เปิดแอพก่อนเริ่มเกม แอพจะจำหน้าตาหมากจากตำแหน่งเริ่ม ใช้ได้ทุกแอพทุกสกิน");
+        chessHelp.setPadding(0, dp(4), 0, dp(8));
+        root.addView(chessHelp);
+
         Button start = new Button(this);
         start.setText("เริ่ม");
         start.setOnClickListener(v -> startFlow(false));
@@ -95,7 +104,7 @@ public class MainActivity extends Activity {
         root.addView(t2);
         Spinner sp1 = new Spinner(this);
         sp1.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
-                new String[]{"เร็ว (8 ตา)", "ปกติ (10 ตา)", "ลึก (12 ตา)"}));
+                new String[]{"เร็ว", "ปกติ", "ลึก"}));
         int cur = sp.getInt("depth", 10), sel = 1;
         for (int i = 0; i < depthValues.length; i++) if (depthValues[i] == cur) sel = i;
         sp1.setSelection(sel);
@@ -118,6 +127,31 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(root);
         setContentView(sv);
+    }
+
+    private TextView label(String t) {
+        TextView v = new TextView(this);
+        v.setText(t);
+        v.setPadding(0, dp(10), 0, 0);
+        return v;
+    }
+
+    private Spinner spinner(String[] items, final String key, final int[] values, int def) {
+        Spinner s = new Spinner(this);
+        s.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, items));
+        int cur = sp.getInt(key, def);
+        for (int i = 0; i < values.length; i++) if (values[i] == cur) s.setSelection(i);
+        s.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                sp.edit().putInt(key, values[pos]).apply();
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> p) {
+            }
+        });
+        return s;
     }
 
     private void startFlow(boolean resetCalib) {

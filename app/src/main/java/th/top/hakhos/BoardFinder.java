@@ -11,9 +11,15 @@ public final class BoardFinder {
 
     /** px = ภาพทั้งจอ (0xRRGGBB) ขนาด w*h. คืน {left, top, size} หรือ null */
     public static float[] find(int[] px, int w, int h) {
+        return find(px, w, h, false);
+    }
+
+    /** chess = true: ช่องสว่างก็มีหมากวางได้ จึงสุ่มเฉพาะมุมช่องทุกช่อง */
+    public static float[] find(int[] px, int w, int h, boolean chess) {
+        lightPts = chess ? DARK_PTS : LIGHT_PTS_CHECKERS;
         int minDim = Math.min(w, h);
         float bestScore = -1, bestS = 0, bestL = 0, bestT = 0;
-        int maxScore = 32 * 5 + 32 * 3;
+        int maxScore = 32 * lightPts.length + 32 * 3;
         // รอบหยาบ
         float[][] cand = new float[4096][];
         int nc = 0;
@@ -73,7 +79,8 @@ public final class BoardFinder {
         return px[yi * w + xi];
     }
 
-    private static final float[][] LIGHT_PTS = {{0.5f, 0.5f}, {0, 0.5f}, {1, 0.5f}, {0.5f, 0}, {0.5f, 1}};
+    private static final float[][] LIGHT_PTS_CHECKERS = {{0.5f, 0.5f}, {0, 0.5f}, {1, 0.5f}, {0.5f, 0}, {0.5f, 1}};
+    private static float[][] lightPts = LIGHT_PTS_CHECKERS;
     private static final float[][] DARK_PTS = {{0, 0}, {0, 1}, {1, 1}};
 
     /** คะแนน = จำนวนจุดสุ่มที่สีเข้ากับสีช่องสว่าง/ช่องเข้มเฉลี่ย */
@@ -87,7 +94,7 @@ public final class BoardFinder {
             for (int q = 0; q < 8; q++) {
                 float x0 = l + q * c, y0 = t + r * c;
                 boolean light = ((r + q) & 1) == 0;
-                float[][] pts = light ? LIGHT_PTS : DARK_PTS;
+                float[][] pts = light ? lightPts : DARK_PTS;
                 for (float[] p : pts) {
                     float fx = p[0] == 0 ? o : p[0] == 1 ? 1 - o : p[0];
                     float fy = p[1] == 0 ? o : p[1] == 1 ? 1 - o : p[1];

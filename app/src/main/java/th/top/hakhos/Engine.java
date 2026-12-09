@@ -16,7 +16,7 @@ public final class Engine {
         public final int from, to;
         public final int[] cap;
 
-        Move(int from, int to, int[] cap) {
+        public Move(int from, int to, int[] cap) {
             this.from = from;
             this.to = to;
             this.cap = cap;

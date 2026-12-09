@@ -17,6 +17,22 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Build Fairy-Stockfish for Android (arm64)
+        run: |
+          git clone --depth 1 https://github.com/fairy-stockfish/Fairy-Stockfish.git fsf
+          cp -r fsf fsf-host
+          export PATH=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH
+          make -C fsf/src -j4 build ARCH=armv8 COMP=ndk
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp fsf/src/stockfish app/src/main/jniLibs/arm64-v8a/libfairy.so
+          file app/src/main/jniLibs/arm64-v8a/libfairy.so
+      - name: Smoke-test engine on host (chess + makruk)
+        run: |
+          make -C fsf-host/src -j4 build ARCH=x86-64 COMP=gcc
+          printf 'uci\nsetoption name UCI_Variant value chess\nisready\nposition fen rnbqkbnr/pppppppp/8/8/8/3P4/PPP1PPPP/RNBQKBNR b KQkq - 0 1\ngo movetime 300\n' > t1
+          printf 'uci\nsetoption name UCI_Variant value makruk\nisready\nposition fen rnsmksnr/8/pppppppp/8/8/PPPPPPPP/8/RNSKMSNR w - - 0 1\ngo movetime 300\n' > t2
+          (cat t1; sleep 2) | ./fsf-host/src/stockfish | grep bestmove
+          (cat t2; sleep 2) | ./fsf-host/src/stockfish | grep bestmove
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
       - name: Publish APK

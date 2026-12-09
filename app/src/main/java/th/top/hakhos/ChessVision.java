@@ -1,0 +1,228 @@
+package th.top.hakhos;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * อ่านกระดานหมากรุก (ไทย/สากล) แบบเรียนรู้จากเกมจริง:
+ * ตอนตำแหน่งเริ่มเกม รู้อยู่แล้วว่าช่องไหนเป็นหมากอะไร จึงเก็บหน้าตาหมากทุกตัวเป็นตัวอย่าง
+ * แล้วใช้เทียบหาตัวที่เหมือนที่สุดในตาต่อๆ ไป ใช้ได้ทุกสกิน ทุกแอพ
+ */
+public final class ChessVision {
+    public static final int G = 24;            // ตารางสุ่มต่อช่อง G x G
+    private static final int N = G * G;
+
+    /** คุณลักษณะของช่องหนึ่งช่อง */
+    public static final class Cell {
+        final int[] gray = new int[N];
+        final int[] rgb = new int[N];
+        float edge;
+    }
+
+    private static final class Sample {
+        final int[] f;    // ความสว่างทุกจุดในช่อง (รวมพื้น)
+        final char label;
+        final int par;    // สีช่องที่ตัวอย่างนี้วางอยู่
+
+        Sample(int[] f, char label, int par) {
+            this.f = f;
+            this.label = label;
+            this.par = par;
+        }
+    }
+
+    private final List<Sample> samples = new ArrayList<>();
+    private int[][] emptyRgb;          // [parity][N]
+    private float occThr;
+    public boolean learned = false;
+
+    /* ---------- อ่านพิกเซล ---------- */
+
+    public static Cell[] cells(BoardReader.Pixels px, float l, float t, float s) {
+        Cell[] out = new Cell[64];
+        float c = s / 8f;
+        for (int i = 0; i < 64; i++) {
+            Cell cell = new Cell();
+            float x0 = l + (i & 7) * c, y0 = t + (i >> 3) * c;
+            for (int gy = 0; gy < G; gy++) {
+                for (int gx = 0; gx < G; gx++) {
+                    float fx = 0.12f + 0.76f * (gx + 0.5f) / G, fy = 0.12f + 0.76f * (gy + 0.5f) / G;
+                    int p = px.rgb(Math.round(x0 + fx * c), Math.round(y0 + fy * c));
+                    int R = (p >> 16) & 255, Gc = (p >> 8) & 255, B = p & 255;
+                    cell.rgb[gy * G + gx] = p & 0xFFFFFF;
+                    cell.gray[gy * G + gx] = (R * 30 + Gc * 59 + B * 11) / 100;
+                }
+            }
+            float e = 0;
+            for (int gy = 2; gy < G - 2; gy++) {
+                for (int gx = 2; gx < G - 2; gx++) {
+                    int k = gy * G + gx;
+                    e += Math.abs(cell.gray[k] - cell.gray[k + 1]) + Math.abs(cell.gray[k] - cell.gray[k + G]);
+                }
+            }
+            cell.edge = e / ((G - 4) * (G - 4));
+            out[i] = cell;
+        }
+        return out;
+    }
+
+    private static int cdist(int a, int b) {
+        return Math.abs(((a >> 16) & 255) - ((b >> 16) & 255)) + Math.abs(((a >> 8) & 255) - ((b >> 8) & 255))
+                + Math.abs((a & 255) - (b & 255));
+    }
+
+    /* ---------- ตำแหน่งเริ่มเกม ---------- */
+
+    /** แถวที่มีหมากตอนเริ่ม (บนลงล่าง) */
+    public static int[] startRows(boolean makruk) {
+        return makruk ? new int[]{0, 2, 5, 7} : new int[]{0, 1, 6, 7};
+    }
+
+    /** ตรวจว่าจอเป็นตำแหน่งเริ่มเกมไหม (ใช้ความคมของขอบ ไม่ต้องรู้สีหมาก) */
+    public static boolean isStart(Cell[] cs, boolean makruk) {
+        Integer[] ord = new Integer[64];
+        for (int i = 0; i < 64; i++) ord[i] = i;
+        Arrays.sort(ord, (a, b) -> Float.compare(cs[b].edge, cs[a].edge));
+        float e32 = cs[ord[31]].edge, e33 = cs[ord[32]].edge;
+        if (!(e32 > e33 * 1.6f + 1.5f)) return false;
+        boolean[] want = new boolean[8];
+        for (int r : startRows(makruk)) want[r] = true;
+        for (int k = 0; k < 32; k++) if (!want[ord[k] >> 3]) return false;
+        return true;
+    }
+
+    /** ฝั่งล่างเป็นสีขาว (สว่างกว่า) ไหม: เทียบหมากบน-ล่างที่อยู่บนช่องสีเดียวกัน */
+    public static boolean bottomIsWhite(Cell[] cs, boolean makruk) {
+        int[] rows = startRows(makruk);
+        float diff = 0;
+        for (int pair = 0; pair < 2; pair++) {
+            int top = rows[pair], bot = rows[3 - pair];
+            int shift = ((bot - top) & 1) == 0 ? 0 : 1;
+            for (int c = 0; c + shift < 8; c++) diff += mean(cs[bot * 8 + c]) - mean(cs[top * 8 + c + shift]);
+        }
+        return diff >= 0;
+    }
+
+    private static float mean(Cell c) {
+        long s = 0;
+        for (int y = G / 4; y < G * 3 / 4; y++) for (int x = G / 4; x < G * 3 / 4; x++) s += c.gray[y * G + x];
+        return s / (float) (G * G / 4);
+    }
+
+    /**
+     * เรียนรู้จากตำแหน่งเริ่ม. labels = ตัวอักษรหมากต่อช่องบนจอ (ตัวใหญ่ = ขาว, ตัวเล็ก = ดำ, '.' = ว่าง)
+     */
+    public void learn(Cell[] cs, char[] labels) {
+        samples.clear();
+        emptyRgb = new int[2][N];
+        long[][][] acc = new long[2][N][3];
+        int[] cnt = new int[2];
+        for (int i = 0; i < 64; i++) {
+            if (labels[i] != '.') continue;
+            int par = ((i >> 3) + (i & 7)) & 1;
+            cnt[par]++;
+            for (int k = 0; k < N; k++) {
+                int p = cs[i].rgb[k];
+                acc[par][k][0] += (p >> 16) & 255;
+                acc[par][k][1] += (p >> 8) & 255;
+                acc[par][k][2] += p & 255;
+            }
+        }
+        for (int par = 0; par < 2; par++) {
+            for (int k = 0; k < N; k++) {
+                int n = Math.max(1, cnt[par]);
+                emptyRgb[par][k] = (int) ((acc[par][k][0] / n) << 16 | (acc[par][k][1] / n) << 8 | (acc[par][k][2] / n));
+            }
+        }
+        float maxEmpty = 0, minPiece = Float.MAX_VALUE;
+        for (int i = 0; i < 64; i++) {
+            float o = occScore(cs[i], i);
+            if (labels[i] == '.') maxEmpty = Math.max(maxEmpty, o);
+            else {
+                minPiece = Math.min(minPiece, o);
+                int par = ((i >> 3) + (i & 7)) & 1;
+                samples.add(new Sample(cs[i].gray.clone(), labels[i], par));
+                // สร้างตัวอย่างบนช่องอีกสี: แทนจุดที่เป็นพื้นด้วยพื้นของช่องอีกสี
+                int[] sw = new int[N];
+                for (int k = 0; k < N; k++) {
+                    int e = emptyRgb[1 - par][k];
+                    sw[k] = cdist(cs[i].rgb[k], emptyRgb[par][k]) <= 60
+                            ? (((e >> 16) & 255) * 30 + ((e >> 8) & 255) * 59 + (e & 255) * 11) / 100 : cs[i].gray[k];
+                }
+                samples.add(new Sample(sw, labels[i], 1 - par));
+            }
+        }
+        occThr = (maxEmpty + minPiece) / 2f;
+        learned = minPiece > maxEmpty;
+    }
+
+    private float occScore(Cell c, int i) {
+        int par = ((i >> 3) + (i & 7)) & 1;
+        int n = 0;
+        for (int k = 0; k < N; k++) if (cdist(c.rgb[k], emptyRgb[par][k]) > 60) n++;
+        return n / (float) N;
+    }
+
+    private int[] feature(Cell c, int i) {
+        int par = ((i >> 3) + (i & 7)) & 1;
+        int[] f = new int[N];
+        for (int k = 0; k < N; k++) f[k] = cdist(c.rgb[k], emptyRgb[par][k]) > 60 ? c.gray[k] : -1;
+        return f;
+    }
+
+    /** ระยะห่างระหว่างหน้าตาหมาก ยอมให้เลื่อนได้ ±2 จุด (หมากในเกมวางไม่ตรงกลางเป๊ะ) */
+    private static float fdist(int[] a, int[] b) {
+        float best = Float.MAX_VALUE;
+        for (int dy = -2; dy <= 2; dy++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                long d = 0;
+                int n = 0;
+                for (int y = 2; y < G - 2; y++) {
+                    int yb = y + dy;
+                    for (int x = 2; x < G - 2; x++) {
+                        int xb = x + dx;
+                        int va = a[y * G + x], vb = b[yb * G + xb];
+                        n++;
+                        d += Math.abs(va - vb);
+                    }
+                }
+                float f = d / (float) n;
+                if (f < best) best = f;
+            }
+        }
+        return best;
+    }
+
+    /** ความสว่างเฉลี่ยของเนื้อหมาก */
+    private static float bright(int[] f) {
+        long s = 0;
+        int n = 0;
+        for (int v : f) if (v >= 0) { s += v; n++; }
+        return n == 0 ? 0 : s / (float) n;
+    }
+
+    /** อ่านทั้งกระดาน คืนตัวอักษรต่อช่องบนจอ */
+    public char[] classify(Cell[] cs) {
+        char[] out = new char[64];
+        for (int i = 0; i < 64; i++) {
+            if (occScore(cs[i], i) < occThr) {
+                out[i] = '.';
+                continue;
+            }
+            int par = ((i >> 3) + (i & 7)) & 1;
+            float best = Float.MAX_VALUE;
+            char lab = '?';
+            for (Sample s : samples) {
+                if (s.par != par) continue;
+                float d = fdist(cs[i].gray, s.f);
+                if (d < best) {
+                    best = d;
+                    lab = s.label;
+                }
+            }
+            out[i] = lab;
+        }
+        return out;
+    }
+}

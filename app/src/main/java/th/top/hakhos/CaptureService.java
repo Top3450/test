@@ -301,7 +301,7 @@ public class CaptureService extends Service {
                     } finally {
                         img.close();
                     }
-                    r = BoardFinder.find(px, w, h);
+                    r = BoardFinder.find(px, w, h, sp.getInt("mode", 0) != 0);
                 }
             } catch (Throwable t) {
                 Log.e(TAG, "autoFind", t);
@@ -459,11 +459,22 @@ public class CaptureService extends Service {
         Image img = reader.acquireLatestImage();
         if (img == null) {
             // จอนิ่ง = ไม่มีเฟรมใหม่ ใช้ผลอ่านล่าสุดซ้ำ
-            if (haveRead) handleBoard(lastRead, lastTurn);
+            if (sp.getInt("mode", 0) != 0) {
+                if (lastCells != null) chessCells(lastCells, sp.getInt("mode", 0) == 1);
+            } else if (haveRead) handleBoard(lastRead, lastTurn);
             else if (++noFrame == 6) post(null, "ยังไม่ได้รับภาพหน้าจอ แตะจอ/เลื่อนเกมนิดหนึ่ง");
             return;
         }
         noFrame = 0;
+        int mode = sp.getInt("mode", 0);
+        if (mode != 0) {
+            try {
+                chessTick(img, mode == 1);
+            } finally {
+                img.close();
+            }
+            return;
+        }
         Scanner.Scan sc;
         try {
             Image.Plane pl = img.getPlanes()[0];
@@ -580,6 +591,142 @@ public class CaptureService extends Service {
         return null;
     }
 
+    /* ======================= โหมดหมากรุก ======================= */
+    private final ChessVision cvis = new ChessVision();
+    private ChessGame cgame;
+    private ChessVision.Cell[] startCells, lastCells;
+    private boolean colorConfirmed, atStart;
+    private char[] cPending;
+    private int cPendingCount, waitMsg;
+    private UciEngine uci;
+
+    private void chessTick(Image img, boolean makruk) {
+        Image.Plane pl = img.getPlanes()[0];
+        final ByteBuffer buf = pl.getBuffer();
+        final int rs = pl.getRowStride(), ps = pl.getPixelStride();
+        final int w = img.getWidth(), h = img.getHeight();
+        ChessVision.Cell[] cells = ChessVision.cells((x, y) -> {
+            if (x < 0) x = 0;
+            if (y < 0) y = 0;
+            if (x >= w) x = w - 1;
+            if (y >= h) y = h - 1;
+            int o = y * rs + x * ps;
+            return ((buf.get(o) & 255) << 16) | ((buf.get(o + 1) & 255) << 8) | (buf.get(o + 2) & 255);
+        }, bl, bt, bs);
+        lastCells = cells;
+        chessCells(cells, makruk);
+    }
+
+    private char[] labelsFor(ChessGame g) {
+        return g.startLabelsScreen();
+    }
+
+    private void chessCells(ChessVision.Cell[] cells, boolean makruk) {
+        boolean isStart = ChessVision.isStart(cells, makruk);
+        if (isStart && (cgame == null || !atStart || cgame.makruk != makruk)) {
+            // เกมใหม่: จำหน้าตาหมากจากตำแหน่งเริ่ม
+            int side = sp.getInt("side", 0);
+            cgame = new ChessGame(makruk);
+            cgame.playerWhite = side == 0 ? ChessVision.bottomIsWhite(cells, makruk) : side == 1;
+            colorConfirmed = side != 0;
+            cgame.reset();
+            char[] lab = labelsFor(cgame);
+            cvis.learn(cells, lab);
+            startCells = cells;
+            cgame.update(lab);
+            atStart = true;
+            cPending = null;
+            gen++;
+            if (uci != null) uci.stop();
+            if (!cvis.learned) {
+                post(null, "จำหน้าตาหมากไม่ได้ ลองจัดกรอบใหม่");
+                cgame = null;
+                return;
+            }
+            showSeen(lab);
+            if (cgame.myTurn()) solveChess(gen);
+            else post(null, "จำหมากแล้ว · รอเขาเดิน…");
+            return;
+        }
+        if (cgame == null || !cvis.learned) {
+            if (++waitMsg % 12 == 1) post(null, "เริ่มเกมใหม่ให้แอพเห็นตำแหน่งเริ่ม เพื่อจำหน้าตาหมาก");
+            return;
+        }
+        char[] b = cvis.classify(cells);
+        if (cPending != null && Arrays.equals(cPending, b)) cPendingCount++;
+        else {
+            cPending = b;
+            cPendingCount = 1;
+        }
+        if (cPendingCount != 2 || !ChessGame.plausible(b)) return;
+        if (atStart && !colorConfirmed) {
+            // หมากขาวเดินก่อนเสมอ: ฝั่งที่ขยับก่อนคือฝั่งขาว
+            char[] st = labelsFor(cgame);
+            boolean bottomMoved = false;
+            for (int i = 32; i < 64; i++) if (st[i] != '.' && b[i] == '.') bottomMoved = true;
+            if (bottomMoved != cgame.playerWhite) {
+                cgame.playerWhite = bottomMoved;
+                cgame.reset();
+                char[] lab = labelsFor(cgame);
+                cvis.learn(startCells, lab);
+                cgame.update(lab);
+                b = cvis.classify(cells);
+                if (!ChessGame.plausible(b)) return;
+            }
+            colorConfirmed = true;
+        }
+        if (!cgame.update(b)) return;
+        atStart = false;
+        showSeen(b);
+        gen++;
+        if (uci != null) uci.stop();
+        if (cgame.myTurn()) solveChess(gen);
+        else post(null, "รอเขาเดิน…");
+    }
+
+    private void showSeen(char[] b) {
+        final int[] seen = new int[64];
+        for (int i = 0; i < 64; i++) {
+            if (b[i] == '.') continue;
+            seen[i] = (Character.isUpperCase(b[i]) == cgame.playerWhite) ? 1 : -1;
+        }
+        ui.post(() -> {
+            if (overlay != null) overlay.setSeen(seen);
+        });
+    }
+
+    private void solveChess(int g) {
+        final String fen = cgame.fen(), var = cgame.variant();
+        final ChessGame game = cgame;
+        post(null, "กำลังคิด…");
+        exec.submit(() -> {
+            try {
+                if (uci == null) uci = new UciEngine(getApplicationInfo().nativeLibraryDir + "/libfairy.so");
+                int d = sp.getInt("depth", 10);
+                int ms = d <= 8 ? 700 : d <= 10 ? 1500 : 4000;
+                UciEngine.Best r = uci.best(var, fen, ms);
+                if (g != gen) return;
+                if (r.move == null) {
+                    post(null, "ไม่มีทางเดิน");
+                    return;
+                }
+                int[] sq = game.uciToScreen(r.move);
+                if (sq == null) return;
+                String ev;
+                if (r.mate != null) ev = r.mate > 0 ? "รุกจนใน " + r.mate + " ตา" : "โดนรุกจนใน " + (-r.mate) + " ตา";
+                else {
+                    float v = (r.cp == null ? 0 : r.cp) / 100f;
+                    ev = v >= 1.5f ? "ได้เปรียบมาก" : v >= 0.5f ? "ได้เปรียบ" : v > -0.5f ? "สูสี" : v > -1.5f ? "เสียเปรียบ" : "เสียเปรียบมาก";
+                }
+                String promo = r.move.length() > 4 ? " · เลื่อนขั้น" : "";
+                post(new Engine.Move(sq[0], sq[1], new int[0]), "เดิน ชมพู → เหลือง" + promo + " · " + ev);
+            } catch (Throwable t) {
+                Log.e(TAG, "chess", t);
+                post(null, "เอนจินหมากรุกเริ่มไม่ได้: " + t.getClass().getSimpleName());
+            }
+        });
+    }
+
     private static int count(int[] b, int side) {
         int n = 0;
         for (int v : b) if (Integer.signum(v) == side) n++;
@@ -649,6 +796,7 @@ public class CaptureService extends Service {
             if (mp != null) mp.stop();
         } catch (Throwable ignored) {
         }
+        if (uci != null) uci.close();
         if (exec != null) exec.shutdownNow();
         if (ht != null) ht.quitSafely();
         super.onDestroy();
