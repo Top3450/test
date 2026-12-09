@@ -38,6 +38,7 @@ public class CaptureService extends Service {
     public static final String ACTION_START = "th.top.hakhos.START";
     public static final String ACTION_STOP = "th.top.hakhos.STOP";
     public static final String ACTION_CALIB = "th.top.hakhos.CALIB";
+    public static final String ACTION_AUTO = "th.top.hakhos.AUTO";
     public static volatile boolean running = false;
 
     private static final String TAG = "hakhos";
@@ -80,6 +81,10 @@ public class CaptureService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (ACTION_AUTO.equals(a)) {
+            if (running) ui.post(() -> autoFind(false, 1500));
+            return START_NOT_STICKY;
+        }
         if (ACTION_CALIB.equals(a)) {
             if (running) ui.post(this::startCalibration);
             return START_NOT_STICKY;
@@ -117,7 +122,9 @@ public class CaptureService extends Service {
         nb.addAction(new Notification.Action.Builder(
                 Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "หยุด", pi(ACTION_STOP, 1)).build());
         nb.addAction(new Notification.Action.Builder(
-                Icon.createWithResource(this, android.R.drawable.ic_menu_edit), "ตั้งกรอบใหม่", pi(ACTION_CALIB, 2)).build());
+                Icon.createWithResource(this, android.R.drawable.ic_menu_edit), "จัดกรอบเอง", pi(ACTION_CALIB, 2)).build());
+        nb.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(this, android.R.drawable.ic_menu_search), "จัดกรอบอัตโนมัติ", pi(ACTION_AUTO, 3)).build());
         Notification n = nb.build();
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -159,13 +166,168 @@ public class CaptureService extends Service {
         wm.addView(overlay, lp(false));
         running = true;
 
+        addBubble();
+        bg.postDelayed(tick, 600);
         if (loadCalib()) {
             overlay.setBoard(bl, bt, bs);
-            overlay.show(null, "พร้อมแล้ว เปิดเกมได้เลย");
-            bg.postDelayed(tick, 600);
+            overlay.show(null, "พร้อมแล้ว · แตะปุ่มลอยเพื่อจัดกรอบอัตโนมัติ");
         } else {
-            startCalibration();
+            autoFind(true, 900);
         }
+    }
+
+    /* ---------- ปุ่มลอย: แตะ = จัดกรอบอัตโนมัติ, กดค้าง = จัดเอง, ลาก = ย้าย ---------- */
+    private android.widget.TextView bubble;
+    private WindowManager.LayoutParams bubbleLp;
+    private volatile boolean autoBusy = false;
+
+    private void addBubble() {
+        float d = getResources().getDisplayMetrics().density;
+        bubble = new android.widget.TextView(this);
+        bubble.setText("⌖");
+        bubble.setTextSize(26);
+        bubble.setTextColor(0xFFFFFFFF);
+        bubble.setGravity(Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable bgd = new android.graphics.drawable.GradientDrawable();
+        bgd.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        bgd.setColor(0xCC1B1410);
+        bgd.setStroke(Math.round(2 * d), 0xFF00E5FF);
+        bubble.setBackground(bgd);
+        int size = Math.round(52 * d);
+        bubbleLp = new WindowManager.LayoutParams(size, size,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        bubbleLp.gravity = Gravity.TOP | Gravity.START;
+        bubbleLp.x = sp.getInt("bubX", Math.round(8 * d));
+        bubbleLp.y = sp.getInt("bubY", Math.round(160 * d));
+        final float slop = 10 * d;
+        bubble.setOnTouchListener(new android.view.View.OnTouchListener() {
+            float sx, sy;
+            int ox, oy;
+            boolean moved;
+            final Runnable longPress = () -> {
+                moved = true;
+                startCalibration();
+            };
+
+            @Override
+            public boolean onTouch(android.view.View v, android.view.MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN:
+                        sx = e.getRawX();
+                        sy = e.getRawY();
+                        ox = bubbleLp.x;
+                        oy = bubbleLp.y;
+                        moved = false;
+                        ui.postDelayed(longPress, 600);
+                        return true;
+                    case android.view.MotionEvent.ACTION_MOVE:
+                        float dx = e.getRawX() - sx, dy = e.getRawY() - sy;
+                        if (!moved && Math.hypot(dx, dy) > slop) {
+                            moved = true;
+                            ui.removeCallbacks(longPress);
+                        }
+                        if (moved && !calibrating) {
+                            bubbleLp.x = Math.round(ox + dx);
+                            bubbleLp.y = Math.round(oy + dy);
+                            try {
+                                wm.updateViewLayout(bubble, bubbleLp);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        return true;
+                    case android.view.MotionEvent.ACTION_UP:
+                        ui.removeCallbacks(longPress);
+                        if (moved) sp.edit().putInt("bubX", bubbleLp.x).putInt("bubY", bubbleLp.y).apply();
+                        else autoFind(false, 450);
+                        return true;
+                    default:
+                        ui.removeCallbacks(longPress);
+                        return true;
+                }
+            }
+        });
+        wm.addView(bubble, bubbleLp);
+    }
+
+    private void saveCalib(float nl, float nt, float ns) {
+        bl = nl;
+        bt = nt;
+        bs = ns;
+        sp.edit().putFloat(orient + "bl", bl / sw).putFloat(orient + "bt", bt / sh)
+                .putFloat(orient + "bs", bs / sw).apply();
+        calibrated = true;
+        overlay.setBoard(bl, bt, bs);
+        bg.post(() -> {
+            lastStable = null;
+            haveRead = false;
+            mapper.reset();
+            pending = null;
+            pendingCount = 0;
+        });
+    }
+
+    /** ซ่อนทุกอย่างที่วาดทับ รอภาพสะอาด แล้วหากรอบกระดานเอง */
+    private void autoFind(boolean manualOnFail, long delay) {
+        if (autoBusy || calib != null) return;
+        autoBusy = true;
+        calibrating = true;
+        gen++;
+        engine.cancel = true;
+        overlay.setVisibility(android.view.View.INVISIBLE);
+        if (bubble != null) bubble.setVisibility(android.view.View.INVISIBLE);
+        bg.postDelayed(() -> {
+            float[] r = null;
+            try {
+                Image img = null;
+                for (int k = 0; k < 15 && img == null; k++) {
+                    img = reader.acquireLatestImage();
+                    if (img == null) SystemClockSleep(100);
+                }
+                if (img != null) {
+                    int w = img.getWidth(), h = img.getHeight();
+                    int[] px = new int[w * h];
+                    try {
+                        Image.Plane pl = img.getPlanes()[0];
+                        ByteBuffer buf = pl.getBuffer();
+                        int rs = pl.getRowStride(), ps = pl.getPixelStride();
+                        for (int y = 0; y < h; y++) {
+                            int o = y * rs;
+                            for (int x = 0; x < w; x++, o += ps) {
+                                px[y * w + x] = ((buf.get(o) & 255) << 16) | ((buf.get(o + 1) & 255) << 8) | (buf.get(o + 2) & 255);
+                            }
+                        }
+                    } finally {
+                        img.close();
+                    }
+                    r = BoardFinder.find(px, w, h);
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "autoFind", t);
+            }
+            final float[] res = r;
+            ui.post(() -> {
+                overlay.setVisibility(android.view.View.VISIBLE);
+                if (bubble != null) bubble.setVisibility(android.view.View.VISIBLE);
+                autoBusy = false;
+                if (res != null) {
+                    saveCalib(res[0], res[1], res[2]);
+                    overlay.show(null, "จัดกรอบอัตโนมัติแล้ว");
+                    calibrating = false;
+                } else if (manualOnFail) {
+                    calibrating = false;
+                    startCalibration();
+                } else {
+                    overlay.show(null, "หากระดานไม่เจอ: เปิดหน้ากระดานแล้วแตะใหม่ / กดค้างเพื่อจัดเอง");
+                    calibrating = false;
+                }
+            });
+        }, delay);
+    }
+
+    private static void SystemClockSleep(long ms) {
+        android.os.SystemClock.sleep(ms);
     }
 
     private void readMetrics() {
@@ -236,7 +398,7 @@ public class CaptureService extends Service {
             overlay.setBoard(bl, bt, bs);
             overlay.show(null, sw > sh ? "แนวนอน พร้อมแล้ว" : "แนวตั้ง พร้อมแล้ว");
         } else {
-            startCalibration();
+            autoFind(true, 900);
         }
     }
 
@@ -268,23 +430,12 @@ public class CaptureService extends Service {
         float l = calibrated ? bl : (land ? (sw - s) / 2f : 0f);
         float t = calibrated ? bt : (land ? (sh - s) / 2f : Math.min(0.2757f * sh, sh - s));
         calib = new CalibView(this, l, t, s, (nl, nt, ns) -> {
-            bl = nl;
-            bt = nt;
-            bs = ns;
-            sp.edit().putFloat(orient + "bl", bl / sw).putFloat(orient + "bt", bt / sh)
-                    .putFloat(orient + "bs", bs / sw).apply();
-            calibrated = true;
             try {
                 wm.removeView(calib);
             } catch (Throwable ignored) {
             }
             calib = null;
-            lastStable = null;
-            haveRead = false;
-            mapper.reset();
-            pending = null;
-            pendingCount = 0;
-            overlay.setBoard(bl, bt, bs);
+            saveCalib(nl, nt, ns);
             overlay.show(null, "บันทึกกรอบแล้ว");
             calibrating = false;
         });
@@ -444,6 +595,7 @@ public class CaptureService extends Service {
         try {
             if (bg != null) bg.removeCallbacksAndMessages(null);
             if (overlay != null) wm.removeView(overlay);
+            if (bubble != null) wm.removeView(bubble);
         } catch (Throwable ignored) {
         }
         try {
