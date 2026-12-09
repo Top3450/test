@@ -62,7 +62,9 @@ public class CaptureService extends Service {
     private ExecutorService exec;
     private volatile int gen = 0;
     private int[] lastStable, pending;
-    private int pendingCount, noBoard;
+    private int pendingCount, noBoard, noFrame;
+    private int[] lastRead;
+    private boolean haveRead;
 
     @Override
     public IBinder onBind(Intent i) {
@@ -86,6 +88,10 @@ public class CaptureService extends Service {
                 begin(intent);
             } catch (Throwable t) {
                 Log.e(TAG, "begin failed", t);
+                String msg = "เริ่มไม่ได้: " + t.getClass().getSimpleName() + " " + t.getMessage();
+                getSharedPreferences("cfg", MODE_PRIVATE).edit().putString("lastErr", msg).apply();
+                new Handler(Looper.getMainLooper()).post(() ->
+                        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show());
                 stopSelf();
             }
             return START_NOT_STICKY;
@@ -206,6 +212,7 @@ public class CaptureService extends Service {
                 Log.e(TAG, "rotate", t);
             }
             lastStable = null;
+            haveRead = false;
             pending = null;
             pendingCount = 0;
             noBoard = 0;
@@ -238,6 +245,7 @@ public class CaptureService extends Service {
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(sw, sh,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, fl, PixelFormat.TRANSLUCENT);
         p.gravity = Gravity.TOP | Gravity.START;
+        if (!touchable) p.alpha = 0.8f; // Android 12+: ให้แตะทะลุ overlay ไปถึงเกมได้
         p.x = 0;
         p.y = 0;
         if (Build.VERSION.SDK_INT >= 28) {
@@ -269,6 +277,7 @@ public class CaptureService extends Service {
             }
             calib = null;
             lastStable = null;
+            haveRead = false;
             pending = null;
             pendingCount = 0;
             overlay.setBoard(bl, bt, bs);
@@ -293,7 +302,13 @@ public class CaptureService extends Service {
     private void doTick() {
         if (calibrating || !calibrated || reader == null) return;
         Image img = reader.acquireLatestImage();
-        if (img == null) return;
+        if (img == null) {
+            // จอนิ่ง = ไม่มีเฟรมใหม่ ใช้ผลอ่านล่าสุดซ้ำ ไม่งั้นจะไม่มีวันคำนวณ
+            if (haveRead) handleBoard(lastRead);
+            else if (++noFrame == 6) post(null, "ยังไม่ได้รับภาพหน้าจอ แตะจอ/เลื่อนเกมนิดหนึ่ง");
+            return;
+        }
+        noFrame = 0;
         int[] b;
         try {
             Image.Plane pl = img.getPlanes()[0];
@@ -308,12 +323,14 @@ public class CaptureService extends Service {
         } finally {
             img.close();
         }
+        lastRead = b;
+        haveRead = true;
         handleBoard(b);
     }
 
     private void handleBoard(int[] b) {
         if (b == null) {
-            if (++noBoard == 4) post(null, "ไม่พบกระดาน (ตรวจกรอบ)");
+            if (++noBoard == 4) post(null, "ไม่พบกระดาน: ตั้งกรอบใหม่ในแจ้งเตือน");
             return;
         }
         noBoard = 0;

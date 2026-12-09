@@ -24,6 +24,8 @@ import android.widget.Toast;
 public class MainActivity extends Activity {
     private static final int REQ_MP = 1, REQ_NOTIF = 2;
     private SharedPreferences sp;
+    private boolean pendingReset;
+    private TextView status;
     private final int[] msValues = {1000, 3000, 6000, 15000};
 
     private int dp(int v) {
@@ -59,6 +61,11 @@ public class MainActivity extends Activity {
                 + "ใช้กับบอท/โหมดฝึกเท่านั้น อย่าใช้แข่งกับผู้เล่นจริง");
         help.setPadding(0, dp(8), 0, dp(8));
         root.addView(help);
+
+        status = new TextView(this);
+        status.setTextSize(16);
+        status.setPadding(0, 0, 0, dp(8));
+        root.addView(status);
 
         Button start = new Button(this);
         start.setText("เริ่ม");
@@ -121,17 +128,39 @@ public class MainActivity extends Activity {
             return;
         }
         if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !sp.getBoolean("askedNotif", false)) {
+            sp.edit().putBoolean("askedNotif", true).apply();
+            pendingReset = resetCalib;
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+            return; // ขอทีละอย่าง ไม่งั้นหน้าขอจับจอโดนยกเลิก
         }
+        sp.edit().remove("lastErr").apply();
         if (resetCalib) sp.edit().remove("bs").remove("p_bs").remove("l_bs").apply();
         MediaProjectionManager m = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
         startActivityForResult(m.createScreenCaptureIntent(), REQ_MP);
     }
 
     @Override
+    public void onRequestPermissionsResult(int req, String[] p, int[] g) {
+        super.onRequestPermissionsResult(req, p, g);
+        if (req == REQ_NOTIF) startFlow(pendingReset);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (status == null) return;
+        String err = sp.getString("lastErr", null);
+        status.setText(err != null ? err : CaptureService.running ? "สถานะ: กำลังทำงาน" : "สถานะ: หยุดอยู่");
+    }
+
+    @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_MP && res != RESULT_OK) {
+            Toast.makeText(this, "ไม่ได้อนุญาตจับหน้าจอ กด เริ่ม ใหม่", Toast.LENGTH_LONG).show();
+        }
         if (req == REQ_MP && res == RESULT_OK && data != null) {
             Intent i = new Intent(this, CaptureService.class)
                     .setAction(CaptureService.ACTION_START)
