@@ -148,30 +148,31 @@ public final class ChessGame {
     public int track(char[] scrColor, char[] hint) {
         char[] col = new char[64], hn = new char[64];
         for (int i = 0; i < 64; i++) { col[toStd(i)] = scrColor[i]; hn[toStd(i)] = hint[i]; }
-        java.util.List<Integer> diff = new java.util.ArrayList<>();
-        for (int i = 0; i < 64; i++) if (colorOf(std[i]) != col[i]) diff.add(i);
-        if (diff.isEmpty()) return 0;
+        boolean anyEmptied = false;
+        for (int i = 0; i < 64; i++) if (std[i] != '.' && col[i] == '.') anyEmptied = true;
+        if (!anyEmptied) return 0;   // ทุกตาเดินต้องมีช่องที่ว่างลง: ถ้าไม่มี = สีเพี้ยนชั่วคราว ไม่สนใจ
         for (int pass = 0; pass < 2; pass++) {
             char c = pass == 0 ? sideToMove : (sideToMove == 'w' ? 'b' : 'w');
-            java.util.List<Integer> from = new java.util.ArrayList<>(), to = new java.util.ArrayList<>(), lost = new java.util.ArrayList<>();
-            boolean bad = false;
-            for (int i : diff) {
+            java.util.List<Integer> from = new java.util.ArrayList<>(), to = new java.util.ArrayList<>();
+            int lost = -1, lostN = 0;
+            for (int i = 0; i < 64; i++) {
                 char was = colorOf(std[i]), now = col[i];
+                if (was == now) continue;
                 if (was == c && now == '.') from.add(i);
                 else if (now == c) to.add(i);
-                else if (was != '.' && was != c && now == '.') lost.add(i);   // en passant
-                else bad = true;
+                else if (was != '.' && was != c && now == '.') { lost = i; lostN++; }
             }
-            if (bad) continue;
-            if (from.size() == 1 && to.size() == 1 && lost.size() <= 1) {
-                applyTracked(from.get(0), to.get(0), lost.isEmpty() ? -1 : lost.get(0), hn);
-                return 1;
-            }
-            if (!makruk && from.size() == 2 && to.size() == 2 && lost.isEmpty()) {   // เข้าป้อม
-                int kf = -1, kt = -1, rf = -1, rt = -1;
-                for (int f : from) { if (Character.toLowerCase(std[f]) == 'k') kf = f; else rf = f; }
+            if (from.isEmpty() || to.isEmpty()) continue;
+            // เข้าป้อม (หมากรุกสากล)
+            if (!makruk && from.size() == 2) {
+                int kf = -1, rf = -1;
+                for (int f : from) { if (Character.toLowerCase(std[f]) == 'k') kf = f; else if (Character.toLowerCase(std[f]) == 'r') rf = f; }
                 if (kf >= 0 && rf >= 0) {
-                    for (int t : to) { if (Math.abs((t & 7) - (kf & 7)) == 2) kt = t; else rt = t; }
+                    int kt = -1, rt = -1;
+                    for (int t : to) {
+                        if ((t >> 3) == (kf >> 3) && Math.abs((t & 7) - (kf & 7)) == 2) kt = t;
+                        else if ((t >> 3) == (kf >> 3)) rt = t;
+                    }
                     if (kt >= 0 && rt >= 0) {
                         std[rt] = std[rf];
                         std[rf] = '.';
@@ -180,8 +181,72 @@ public final class ChessGame {
                     }
                 }
             }
+            // หาคู่ (จาก, ไป) ที่หมากชนิดนั้นเดินได้จริง ตัดช่องที่สีเพี้ยนทิ้ง
+            int bf = -1, bt = -1, found = 0;
+            for (int f : from) {
+                for (int t : to) {
+                    if (!canReach(std, f, t, lostN > 0 ? lost : -1)) continue;
+                    if (found == 0 || (std[t] == '.' && colorOf(std[bt]) != '.')) { bf = f; bt = t; }
+                    found++;
+                }
+            }
+            if (found >= 1) {
+                int ep = -1;
+                if (!makruk && lostN == 1 && Character.toLowerCase(std[bf]) == 'p' && std[bt] == '.'
+                        && (bf & 7) != (bt & 7) && lost == (bf >> 3) * 8 + (bt & 7)) ep = lost;
+                applyTracked(bf, bt, ep, hn);
+                return 1;
+            }
         }
         return -1;
+    }
+
+    /** หมากชนิดนี้เดินจาก f ไป t ได้ไหม (ตามกติกา ไม่เช็กรุก) */
+    private boolean canReach(char[] b, int f, int t, int epSq) {
+        char p = b[f];
+        boolean white = Character.isUpperCase(p);
+        char k = Character.toLowerCase(p);
+        int fr = f >> 3, fc = f & 7, tr = t >> 3, tc = t & 7, dr = tr - fr, dc = tc - fc;
+        int adr = Math.abs(dr), adc = Math.abs(dc);
+        int fwd = white ? -1 : 1;   // ขาวเดินขึ้น (แถวลดลง)
+        boolean capture = b[t] != '.';
+        if (capture && Character.isUpperCase(b[t]) == white) return false;
+        switch (k) {
+            case 'k':
+                return adr <= 1 && adc <= 1 || (!makruk && adr == 0 && adc == 2);
+            case 'n':
+                return adr * adc == 2;
+            case 'r':
+                return (dr == 0 || dc == 0) && clear(b, f, t);
+            case 'b':
+                return adr == adc && clear(b, f, t);
+            case 'q':
+                return makruk ? (adr == 1 && adc == 1) : ((dr == 0 || dc == 0 || adr == adc) && clear(b, f, t));
+            case 'm':
+                return adr == 1 && adc == 1;
+            case 's':
+                return (adr == 1 && adc == 1) || (dr == fwd && dc == 0);
+            case 'p':
+                if (dc == 0 && !capture) {
+                    if (dr == fwd) return true;
+                    int startRow = white ? 6 : 1;
+                    return !makruk && dr == 2 * fwd && fr == startRow && b[fr * 8 + fc + 0 + fwd * 8] == '.';
+                }
+                return adc == 1 && dr == fwd && (capture || epSq >= 0);
+            default:
+                return true;
+        }
+    }
+
+    private static boolean clear(char[] b, int f, int t) {
+        int dr = Integer.signum((t >> 3) - (f >> 3)), dc = Integer.signum((t & 7) - (f & 7));
+        int r = (f >> 3) + dr, c = (f & 7) + dc;
+        while (r * 8 + c != t) {
+            if (b[r * 8 + c] != '.') return false;
+            r += dr;
+            c += dc;
+        }
+        return true;
     }
 
     private void applyTracked(int from, int to, int lostSq, char[] hint) {

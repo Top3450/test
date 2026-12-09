@@ -726,7 +726,8 @@ public class CaptureService extends Service {
     }
 
     private void chessCells(ChessVision.Cell[] cells, boolean makruk) {
-        boolean isStart = forceLearn || ChessVision.isStart(cells, makruk);
+        // แตะปุ่มลอยกลางเกม (หมากไม่ครบ 32) = แค่จัดกรอบ ไม่ล้างสิ่งที่ติดตามไว้
+        boolean isStart = (forceLearn && ChessVision.countPieces(cells) >= 30) || ChessVision.isStart(cells, makruk);
         forceLearn = false;
         if (isStart && (cgame == null || !atStart || cgame.makruk != makruk)) {
             // เกมใหม่: จำหน้าตาหมากจากตำแหน่งเริ่ม

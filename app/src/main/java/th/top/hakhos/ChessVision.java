@@ -237,20 +237,33 @@ public final class ChessVision {
         return n == 0 ? 0 : s / (float) n;
     }
 
-    /** สีเฉลี่ยของจุดที่ต่างจากช่องว่าง (เนื้อหมาก) */
+    /**
+     * สีเนื้อหมาก: มัธยฐานของจุดกลางช่อง (40% กลาง) ที่ต่างจากช่องว่าง
+     * ใช้กลางช่องเพื่อตัดแสงเรืองรอบหมาก/กรอบไฮไลต์ของเกมออก และใช้มัธยฐานเพื่อไม่ให้ลายบนหมากดึงสีเพี้ยน
+     */
     private float[] pieceColor(Cell c, int i) {
         int par = ((i >> 3) + (i & 7)) & 1;
-        long r = 0, g = 0, b = 0;
+        int[] rs = new int[N], gs = new int[N], bs = new int[N];
         int n = 0;
-        for (int k = 0; k < N; k++) {
-            int p = c.rgb[k];
-            if (cdist(p, emptyRgb[par][k]) <= 60) continue;
-            r += (p >> 16) & 255;
-            g += (p >> 8) & 255;
-            b += p & 255;
-            n++;
+        int lo = Math.round(G * 0.30f), hi = Math.round(G * 0.70f);
+        for (int y = lo; y < hi; y++) {
+            for (int x = lo; x < hi; x++) {
+                int k = y * G + x, p = c.rgb[k];
+                if (cdist(p, emptyRgb[par][k]) <= 40) continue;
+                rs[n] = (p >> 16) & 255;
+                gs[n] = (p >> 8) & 255;
+                bs[n] = p & 255;
+                n++;
+            }
         }
-        return n == 0 ? null : new float[]{r / (float) n, g / (float) n, b / (float) n};
+        if (n < 4) return null;
+        return new float[]{med(rs, n), med(gs, n), med(bs, n)};
+    }
+
+    private static float med(int[] a, int n) {
+        int[] b = Arrays.copyOf(a, n);
+        Arrays.sort(b);
+        return b[n / 2];
     }
 
     /** อ่านแค่ว่าแต่ละช่องว่าง / หมากขาว ('w') / หมากดำ ('b') — ใช้ติดตามตาเดิน แม่นกว่าการเดาชนิดหมาก */
