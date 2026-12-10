@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private SharedPreferences sp;
     private boolean pendingReset;
     private TextView status;
-    private final int[] depthValues = {8, 10, 12};
+    private final int[] depthValues = {-500, -1000, 8, 10, 12};   // ติดลบ = จำกัดเวลา (มิลลิวินาที)
 
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -104,8 +104,8 @@ public class MainActivity extends Activity {
         root.addView(t2);
         Spinner sp1 = new Spinner(this);
         sp1.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
-                new String[]{"เร็ว", "ปกติ", "ลึก"}));
-        int cur = sp.getInt("depth", 10), sel = 1;
+                new String[]{"0.5 วินาที", "1 วินาที", "เร็ว", "ปกติ", "ลึก"}));
+        int cur = sp.getInt("depth", 10), sel = 3;
         for (int i = 0; i < depthValues.length; i++) if (depthValues[i] == cur) sel = i;
         sp1.setSelection(sel);
         sp1.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {

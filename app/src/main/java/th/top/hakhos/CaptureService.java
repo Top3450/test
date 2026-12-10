@@ -857,7 +857,7 @@ public class CaptureService extends Service {
             try {
                 if (uci == null) uci = new UciEngine(getApplicationInfo().nativeLibraryDir + "/libfairy.so");
                 int d = sp.getInt("depth", 10);
-                int ms = d <= 8 ? 700 : d <= 10 ? 1500 : 4000;
+                int ms = d < 0 ? -d : d <= 8 ? 700 : d <= 10 ? 1500 : 4000;   // ค่าติดลบ = เวลาคิด (มิลลิวินาที)
                 UciEngine.Best r = uci.best(var, fen, ms);
                 if (g != gen) return;
                 if (r.move == null) {
@@ -901,8 +901,10 @@ public class CaptureService extends Service {
                 engine.maxCap = sp.getBoolean("maxCap", false);
                 engine.kingNear = sp.getBoolean("kingNear", true);
                 int depth = sp.getInt("depth", 10);
-                // หยุดทันทีที่คิดถึงความลึกที่ตั้ง (เกิน 10 วิ ใช้ผลที่ดีที่สุดที่มี)
-                Engine.Result r = engine.run(board, 1, 0, depth, 10000, null);
+                // ค่าติดลบ = จำกัดเวลา (0.5/1 วิ): คิดลึกได้เท่าไรก็เท่านั้น
+                // ค่าบวก = หยุดทันทีที่คิดถึงความลึกที่ตั้ง (เกิน 10 วิ ใช้ผลที่ดีที่สุดที่มี)
+                Engine.Result r = depth < 0 ? engine.run(board, 1, -depth, 0, -depth, null)
+                        : engine.run(board, 1, 0, depth, 10000, null);
                 if (g != gen) return;
                 if (r.none) {
                     post(null, "ไม่มีทางเดิน");
