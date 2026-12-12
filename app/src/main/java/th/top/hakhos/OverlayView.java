@@ -48,6 +48,53 @@ public class OverlayView extends View {
         postInvalidate();
     }
 
+    /* ---------- สนุกเกอร์ ---------- */
+    private float tl, tt, tw, th;
+    private PoolVision.Shot shot;
+    private PoolVision.Ball cueBall;
+    private boolean poolMode;
+
+    public void setPool(float l, float t, float w, float h, PoolVision.Shot s, PoolVision.Ball cue, String text) {
+        poolMode = true;
+        tl = l; tt = t; tw = w; th = h;
+        shot = s;
+        cueBall = cue;
+        banner = text;
+        move = null;
+        seen = null;
+        postInvalidate();
+    }
+
+    public void clearPool() {
+        poolMode = false;
+        shot = null;
+        postInvalidate();
+    }
+
+    private void drawPool(Canvas cv) {
+        outline.setColor(0x6600E5FF);
+        cv.drawRect(tl, tt, tl + tw, tt + th, outline);
+        outline.setColor(0x9900E5FF);
+        if (shot == null || cueBall == null) return;
+        float r = cueBall.d / 2f;
+        line.setStrokeCap(Paint.Cap.ROUND);
+        line.setStrokeWidth(2.5f * dp);
+        line.setColor(0xEEFFFFFF);                          // ลูกขาว -> ลูกเงา
+        cv.drawLine(cueBall.x, cueBall.y, shot.gx, shot.gy, line);
+        line.setColor(0xEEFFD21F);                          // ลูกเป้า -> หลุม
+        cv.drawLine(shot.target.x, shot.target.y, shot.px, shot.py, line);
+        Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ring.setStyle(Paint.Style.STROKE);
+        ring.setStrokeWidth(2f * dp);
+        ring.setColor(0xEEFFFFFF);
+        cv.drawCircle(shot.gx, shot.gy, r, ring);           // ลูกเงา: ให้ลูกขาวไปอยู่ตรงนี้ตอนชน
+        ring.setColor(0xFFFF3DF0);
+        cv.drawCircle(shot.target.x, shot.target.y, r * 1.35f, ring);
+        ring.setColor(0xFFFFD21F);
+        ring.setStrokeWidth(3f * dp);
+        cv.drawCircle(shot.px, shot.py, r * 1.6f, ring);
+    }
+
     public void setBoard(float l, float t, float s) {
         bl = l;
         bt = t;
@@ -64,6 +111,11 @@ public class OverlayView extends View {
     @Override
     protected void onDraw(Canvas cv) {
         super.onDraw(cv);
+        if (poolMode) {
+            drawPool(cv);
+            drawBanner(cv);
+            return;
+        }
         float cell = bs / 8f;
         if (cell > 0) {
             cv.drawRect(bl, bt, bl + bs, bt + bs, outline);
@@ -102,6 +154,11 @@ public class OverlayView extends View {
             frame(cv, move.to, cell, yellow);
             if (move.cap.length > 1) step(cv, move.to, cell, move.cap.length);
         }
+        drawBanner(cv);
+    }
+
+    private void drawBanner(Canvas cv) {
+        float bl = poolMode ? tl : this.bl, bt = poolMode ? tt : this.bt, bs = poolMode ? Math.max(tw, th) : this.bs;
         if (banner != null) {
             // ข้อความยาวเกินที่ว่างข้างกระดาน: ย่อตัวอักษรไม่ให้ทับกระดาน
             tp.setTextSize(17f * dp);
@@ -120,7 +177,7 @@ public class OverlayView extends View {
             cv.drawRoundRect(new RectF(x, y, x + w, y + h), 12f * dp, 12f * dp, bg);
             cv.drawText(banner, x + 14f * dp, y + h * 0.68f, tp);
         }
-    }
+        }
 
     private RectF cellRect(int idx, float cell) {
         int r = idx >> 3, c = idx & 7;

@@ -30,6 +30,7 @@ import android.view.WindowManager;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -180,12 +181,109 @@ public class CaptureService extends Service {
             }
         });
         bg.postDelayed(tick, 600);
-        if (loadCalib()) {
+        if (sp.getInt("mode", 0) == 3) {
+            if (loadPool()) post(null, "พร้อมแล้ว · เปิดโต๊ะสนุกเกอร์ได้เลย");
+            else autoFind(true, 900);
+        } else if (loadCalib()) {
             overlay.setBoard(bl, bt, bs);
             overlay.show(null, "พร้อมแล้ว · แตะปุ่มลอยเพื่อจัดกรอบอัตโนมัติ");
         } else {
             autoFind(true, 900);
         }
+    }
+
+    /* ======================= โหมดสนุกเกอร์ / พูล ======================= */
+    private float pl, pt, pw, ph;
+    private boolean poolCal;
+    private List<PoolVision.Ball> poolPending;
+    private String poolShown = "";
+    private int poolMsg;
+
+    private boolean loadPool() {
+        poolCal = sp.contains(orient + "pool_w");
+        if (poolCal) {
+            pl = sp.getFloat(orient + "pool_l", 0f) * sw;
+            pt = sp.getFloat(orient + "pool_t", 0f) * sh;
+            pw = sp.getFloat(orient + "pool_w", 1f) * sw;
+            ph = sp.getFloat(orient + "pool_h", 1f) * sh;
+        }
+        return poolCal;
+    }
+
+    private void savePool(float l, float t, float w, float h) {
+        pl = l; pt = t; pw = w; ph = h;
+        poolCal = true;
+        sp.edit().putFloat(orient + "pool_l", l / sw).putFloat(orient + "pool_t", t / sh)
+                .putFloat(orient + "pool_w", w / sw).putFloat(orient + "pool_h", h / sh).apply();
+        poolPending = null;
+        poolShown = "";
+        ui.post(() -> overlay.setPool(pl, pt, pw, ph, null, null, null));
+    }
+
+    private static boolean sameBalls(List<PoolVision.Ball> a, List<PoolVision.Ball> b) {
+        if (a == null || b == null || a.size() != b.size()) return false;
+        for (PoolVision.Ball x : a) {
+            boolean found = false;
+            for (PoolVision.Ball y : b) {
+                if (Math.hypot(x.x - y.x, x.y - y.y) < x.d * 0.3f) { found = true; break; }
+            }
+            if (!found) return false;
+        }
+        return true;
+    }
+
+    private void poolTick() {
+        if (calibrating || reader == null) return;
+        if (!poolCal) {
+            if (++poolMsg % 12 == 1) post(null, "แตะปุ่มลอย ⌖ ตอนเห็นโต๊ะ เพื่อหาโต๊ะ (กดค้าง = ลากกรอบเอง)");
+            return;
+        }
+        Image img = reader.acquireLatestImage();
+        if (img == null) return;   // จอนิ่ง: ผลเดิมยังใช้ได้
+        List<PoolVision.Ball> balls;
+        try {
+            Image.Plane plane = img.getPlanes()[0];
+            final ByteBuffer buf = plane.getBuffer();
+            final int rs = plane.getRowStride(), ps = plane.getPixelStride();
+            final int w = img.getWidth(), h = img.getHeight();
+            balls = PoolVision.balls((x, y) -> {
+                if (x < 0) x = 0;
+                if (y < 0) y = 0;
+                if (x >= w) x = w - 1;
+                if (y >= h) y = h - 1;
+                int o = y * rs + x * ps;
+                return ((buf.get(o) & 255) << 16) | ((buf.get(o + 1) & 255) << 8) | (buf.get(o + 2) & 255);
+            }, pl, pt, pw, ph);
+        } finally {
+            img.close();
+        }
+        // ลูกต้องนิ่ง 2 เฟรมติดกันก่อนคำนวณ
+        boolean stable = sameBalls(balls, poolPending);
+        poolPending = balls;
+        if (!stable) return;
+        PoolVision.Ball cue = null;
+        for (PoolVision.Ball b : balls) if (b.cue) cue = b;
+        StringBuilder sig = new StringBuilder();
+        for (PoolVision.Ball b : balls) sig.append(Math.round(b.x / (b.d / 2))).append(',').append(Math.round(b.y / (b.d / 2))).append(';');
+        if (sig.toString().equals(poolShown)) return;
+        poolShown = sig.toString();
+        final PoolVision.Ball cueF = cue;
+        if (cue == null) {
+            ui.post(() -> overlay.setPool(pl, pt, pw, ph, null, null, "ไม่เห็นลูกขาว (อ่านได้ " + balls.size() + " ลูก)"));
+            return;
+        }
+        int f = sp.getInt("poolTarget", 0);
+        List<PoolVision.Shot> shots = PoolVision.shots(balls, pl, pt, pw, ph, f == 1 ? "แดง" : f == 2 ? "สี" : null);
+        if (shots.isEmpty()) {
+            ui.post(() -> overlay.setPool(pl, pt, pw, ph, null, cueF, "ไม่มีช็อตลงตรงๆ · เล่นเซฟ (อ่านได้ " + balls.size() + " ลูก)"));
+            return;
+        }
+        PoolVision.Shot best = shots.get(0);
+        float ratio = best.dist / Math.max(pw, ph);
+        String power = ratio < 0.35f ? "เบา" : ratio < 0.7f ? "กลาง" : "แรง";
+        String text = "แทงลูก" + best.target.name + " → หลุม" + PoolVision.POCKETS[best.pocket]
+                + " · มุมตัด " + Math.round(best.cutDeg) + "° · แรง" + power;
+        ui.post(() -> overlay.setPool(pl, pt, pw, ph, best, cueF, text));
     }
 
     /* ---------- ปุ่มลอย: แตะ = จัดกรอบอัตโนมัติ, กดค้าง = จัดเอง, ลาก = ย้าย ---------- */
@@ -313,7 +411,8 @@ public class CaptureService extends Service {
                     } finally {
                         img.close();
                     }
-                    r = BoardFinder.find(px, w, h, sp.getInt("mode", 0) != 0);
+                    r = sp.getInt("mode", 0) == 3 ? PoolVision.findTable(px, w, h)
+                            : BoardFinder.find(px, w, h, sp.getInt("mode", 0) != 0);
                 }
             } catch (Throwable t) {
                 Log.e(TAG, "autoFind", t);
@@ -323,6 +422,18 @@ public class CaptureService extends Service {
                 overlay.setVisibility(android.view.View.VISIBLE);
                 if (bubble != null) bubble.setVisibility(android.view.View.VISIBLE);
                 autoBusy = false;
+                if (sp.getInt("mode", 0) == 3) {
+                    calibrating = false;
+                    if (res != null) {
+                        savePool(res[0], res[1], res[2], res[3]);
+                        post(null, "เจอโต๊ะแล้ว · ถ้าเส้นกรอบไม่ตรงขอบผ้า กดค้างปุ่มลอยเพื่อจัดเอง");
+                    } else if (manualOnFail) {
+                        startCalibration();
+                    } else {
+                        post(null, "หาโต๊ะไม่เจอ: กดค้างปุ่มลอยเพื่อลากกรอบเอง");
+                    }
+                    return;
+                }
                 if (res != null) {
                     saveCalib(res[0], res[1], res[2]);
                     boolean chess = sp.getInt("mode", 0) != 0;
@@ -417,7 +528,10 @@ public class CaptureService extends Service {
             wm.updateViewLayout(overlay, lp(false));
         } catch (Throwable ignored) {
         }
-        if (loadCalib()) {
+        if (sp.getInt("mode", 0) == 3) {
+            if (loadPool()) savePool(pl, pt, pw, ph);
+            else autoFind(true, 900);
+        } else if (loadCalib()) {
             overlay.setBoard(bl, bt, bs);
             overlay.show(null, sw > sh ? "แนวนอน พร้อมแล้ว" : "แนวตั้ง พร้อมแล้ว");
         } else {
@@ -448,11 +562,27 @@ public class CaptureService extends Service {
         gen++;
         engine.cancel = true;
         overlay.show(null, null);
+        if (sp.getInt("mode", 0) == 3) {
+            float w0 = poolCal ? pw : sw * 0.8f, h0 = poolCal ? ph : Math.min(sh * 0.8f, w0 / 2f);
+            float l0 = poolCal ? pl : (sw - w0) / 2f, t0 = poolCal ? pt : (sh - h0) / 2f;
+            calib = new CalibView(this, l0, t0, w0, h0, true, (nl, nt, nw, nh) -> {
+                try {
+                    wm.removeView(calib);
+                } catch (Throwable ignored) {
+                }
+                calib = null;
+                savePool(nl, nt, nw, nh);
+                post(null, "บันทึกกรอบโต๊ะแล้ว");
+                calibrating = false;
+            });
+            wm.addView(calib, lp(true));
+            return;
+        }
         boolean land = sw > sh;
         float s = calibrated ? bs : (land ? sh * 0.85f : sw);
         float l = calibrated ? bl : (land ? (sw - s) / 2f : 0f);
         float t = calibrated ? bt : (land ? (sh - s) / 2f : Math.min(0.2757f * sh, sh - s));
-        calib = new CalibView(this, l, t, s, (nl, nt, ns) -> {
+        calib = new CalibView(this, l, t, s, (nl, nt, ns, nh) -> {
             try {
                 wm.removeView(calib);
             } catch (Throwable ignored) {
@@ -482,6 +612,10 @@ public class CaptureService extends Service {
     };
 
     private void doTick() {
+        if (sp.getInt("mode", 0) == 3) {
+            poolTick();
+            return;
+        }
         if (calibrating || !calibrated || reader == null) return;
         Image img = reader.acquireLatestImage();
         if (img == null) {

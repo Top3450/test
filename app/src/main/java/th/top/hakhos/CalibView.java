@@ -10,7 +10,7 @@ import android.view.View;
 /** หน้าจอตั้งกรอบกระดาน: ลากกรอบให้ทับกระดาน แล้วกด ตกลง */
 public class CalibView extends View {
     public interface Done {
-        void onDone(float left, float top, float size);
+        void onDone(float left, float top, float width, float height);
     }
 
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -19,16 +19,23 @@ public class CalibView extends View {
     private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float dp;
     private final Done done;
-    private float l, t, s;
+    private float l, t, w, h;
+    private final boolean rect;   // true = สี่เหลี่ยมผืนผ้า (โต๊ะสนุกเกอร์), false = จัตุรัส (กระดาน)
     private int mode = 0; // 0 ไม่มี, 1 ย้าย, 2 ปรับขนาด, 3 กดตกลง
     private float lx, ly;
     private final RectF ok = new RectF();
 
     public CalibView(Context c, float l, float t, float s, Done done) {
+        this(c, l, t, s, s, false, done);
+    }
+
+    public CalibView(Context c, float l, float t, float w, float h, boolean rect, Done done) {
         super(c);
         this.l = l;
         this.t = t;
-        this.s = s;
+        this.w = w;
+        this.h = h;
+        this.rect = rect;
         this.done = done;
         dp = c.getResources().getDisplayMetrics().density;
         line.setStyle(Paint.Style.STROKE);
@@ -46,24 +53,32 @@ public class CalibView extends View {
     @Override
     protected void onDraw(Canvas cv) {
         cv.drawColor(0x33000000);
-        cv.drawRect(l, t, l + s, t + s, line);
-        float c = s / 8f;
-        for (int i = 1; i < 8; i++) {
-            cv.drawLine(l + i * c, t, l + i * c, t + s, grid);
-            cv.drawLine(l, t + i * c, l + s, t + i * c, grid);
+        cv.drawRect(l, t, l + w, t + h, line);
+        if (!rect) {
+            float c = w / 8f;
+            for (int i = 1; i < 8; i++) {
+                cv.drawLine(l + i * c, t, l + i * c, t + h, grid);
+                cv.drawLine(l, t + i * c, l + w, t + i * c, grid);
+            }
+        } else {
+            // จุดหลุม 6 จุด ช่วยเล็งกรอบให้ตรงขอบผ้า
+            boolean horiz = w >= h;
+            float[][] P = horiz ? new float[][]{{l, t}, {l + w / 2, t}, {l + w, t}, {l, t + h}, {l + w / 2, t + h}, {l + w, t + h}}
+                    : new float[][]{{l, t}, {l, t + h / 2}, {l, t + h}, {l + w, t}, {l + w, t + h / 2}, {l + w, t + h}};
+            for (float[] q : P) cv.drawCircle(q[0], q[1], 10f * dp, grid);
         }
         fill.setColor(0xFF00E5FF);
-        cv.drawCircle(l + s, t + s, 22f * dp, fill);
-        float w = getWidth();
+        cv.drawCircle(l + w, t + h, 22f * dp, fill);
+        float W = getWidth();
         fill.setColor(0xDD1B1410);
-        cv.drawRoundRect(new RectF(12f * dp, 40f * dp, w - 12f * dp, 112f * dp), 12f * dp, 12f * dp, fill);
-        cv.drawText("ลากกรอบให้ทับกระดาน 8x8 พอดี", w / 2f, 68f * dp, tp);
-        cv.drawText("ลากจุดฟ้ามุมขวาล่างเพื่อปรับขนาด", w / 2f, 94f * dp, tp);
-        ok.set(w / 2f - 90f * dp, getHeight() - 130f * dp, w / 2f + 90f * dp, getHeight() - 70f * dp);
+        cv.drawRoundRect(new RectF(12f * dp, 40f * dp, W - 12f * dp, 112f * dp), 12f * dp, 12f * dp, fill);
+        cv.drawText(rect ? "ลากกรอบให้ทับพื้นผ้าโต๊ะพอดี (ขอบในของราง)" : "ลากกรอบให้ทับกระดาน 8x8 พอดี", W / 2f, 68f * dp, tp);
+        cv.drawText("ลากจุดฟ้ามุมขวาล่างเพื่อปรับขนาด", W / 2f, 94f * dp, tp);
+        ok.set(W / 2f - 90f * dp, getHeight() - 130f * dp, W / 2f + 90f * dp, getHeight() - 70f * dp);
         fill.setColor(0xFF2BD66B);
         cv.drawRoundRect(ok, 14f * dp, 14f * dp, fill);
         tp.setColor(0xFF06210F);
-        cv.drawText("ตกลง", w / 2f, ok.centerY() + 6f * dp, tp);
+        cv.drawText("ตกลง", W / 2f, ok.centerY() + 6f * dp, tp);
         tp.setColor(0xFFFFFFFF);
     }
 
@@ -75,8 +90,8 @@ public class CalibView extends View {
                 lx = x;
                 ly = y;
                 if (ok.contains(x, y)) mode = 3;
-                else if (Math.hypot(x - (l + s), y - (t + s)) < 44f * dp) mode = 2;
-                else if (x >= l && x <= l + s && y >= t && y <= t + s) mode = 1;
+                else if (Math.hypot(x - (l + w), y - (t + h)) < 44f * dp) mode = 2;
+                else if (x >= l && x <= l + w && y >= t && y <= t + h) mode = 1;
                 else mode = 0;
                 return true;
             case MotionEvent.ACTION_MOVE:
@@ -84,14 +99,19 @@ public class CalibView extends View {
                     l += x - lx;
                     t += y - ly;
                 } else if (mode == 2) {
-                    s = Math.max(120f * dp, Math.max(x - l, y - t));
+                    if (rect) {
+                        w = Math.max(120f * dp, x - l);
+                        h = Math.max(60f * dp, y - t);
+                    } else {
+                        w = h = Math.max(120f * dp, Math.max(x - l, y - t));
+                    }
                 }
                 lx = x;
                 ly = y;
                 invalidate();
                 return true;
             case MotionEvent.ACTION_UP:
-                if (mode == 3 && ok.contains(x, y)) done.onDone(l, t, s);
+                if (mode == 3 && ok.contains(x, y)) done.onDone(l, t, w, h);
                 mode = 0;
                 return true;
             default:
