@@ -108,13 +108,13 @@ public class OverlayView extends View {
         if (trace != null && cueBall != null) {
             // สีเฉพาะของแอพ (ฟ้าสด/ชมพูสด) เพื่อไม่ให้แอพอ่านเส้นตัวเองเป็นเส้นของเกม
             float skip = cueBall.d * 0.62f;
-            poly(cv, trace.cuePath, 0xFF00FFFF, skip);
+            poly(cv, trace.cuePath, 0xFF80FF00, skip);
             poly(cv, trace.objPath, 0xFFFF00FF, skip);
             Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
             ring.setStyle(Paint.Style.STROKE);
             ring.setStrokeWidth(2f * dp);
             if (trace.hit != null) {
-                ring.setColor(0xFF00FFFF);
+                ring.setColor(0xFF80FF00);
                 cv.drawCircle(trace.gx, trace.gy, cueBall.d / 2f, ring);
             }
             if (trace.objPocket >= 0 && !trace.objPath.isEmpty()) {

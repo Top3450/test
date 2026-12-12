@@ -167,6 +167,18 @@ public final class PoolVision {
                 m[k] = dif[k] > thr && !ours(g[k]);
             }
         }
+        // ลบเส้นที่แอพวาดเองออกจากภาพ (ไม่งั้นเส้นของเราจะกลายเป็นลูก/เส้นเล็งปลอม)
+        for (float[] sgm : ignoreSegs) {
+            float len = (float) Math.hypot(sgm[2] - sgm[0], sgm[3] - sgm[1]);
+            for (float u = 0; u <= len; u += st) {
+                float x = sgm[0] + (sgm[2] - sgm[0]) * u / Math.max(1, len), y = sgm[1] + (sgm[3] - sgm[1]) * u / Math.max(1, len);
+                int gx = Math.round((x - l) / st), gy = Math.round((y - t) / st);
+                for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                    int xx = gx + dx, yy = gy + dy;
+                    if (xx >= 0 && yy >= 0 && xx < gw && yy < gh) m[yy * gw + xx] = false;
+                }
+            }
+        }
         // ระยะถึงขอบก้อน (chamfer): กลางลูกมีค่าสูงสุด ≈ รัศมี, เส้นบางๆ (เส้นเล็ง/ไม้คิว) มีค่าต่ำ
         int[] dt = new int[n];
         final int INF = 1 << 20;
@@ -332,6 +344,13 @@ public final class PoolVision {
     public static final int OUR_CUE = 0x00FFFF, OUR_OBJ = 0xFF00FF;
 
     public static float lastAimScore;
+    /** เส้นที่แอพวาดเองในเฟรมก่อน {x1,y1,x2,y2} — ไม่เอาไปนับเป็นลูกหรือเส้นของเกม */
+    public static volatile List<float[]> ignoreSegs = new ArrayList<>();
+
+    private static boolean nearOurs(float x, float y, float tol) {
+        for (float[] sgm : ignoreSegs) if (segDist(sgm[0], sgm[1], sgm[2], sgm[3], x, y) < tol) return true;
+        return false;
+    }
 
     /**
      * เลือกลูกขาวจริง: ไม้คิวและเส้นเล็งของเกมยื่นออกจากลูกขาวเสมอ
@@ -341,9 +360,18 @@ public final class PoolVision {
         Ball best = null;
         float bestScore = 0;
         for (Ball b : balls) b.cue = false;
+        List<Ball> cands = new ArrayList<>();
         for (Ball b : balls) {
             float[] hv = hsv(b.rgb);
-            if (hv[2] < 0.55f || hv[1] > 0.35f || b.satFrac > 0.4f) continue;
+            if (hv[2] >= 0.55f && hv[1] <= 0.35f && b.satFrac <= 0.4f) cands.add(b);
+        }
+        cands.sort((p, q) -> {
+            float[] a1 = hsv(p.rgb), a2 = hsv(q.rgb);
+            return Float.compare(a2[2] - a2[1] - q.satFrac, a1[2] - a1[1] - p.satFrac);   // ขาวสุดก่อน
+        });
+        if (cands.size() > 4) cands = cands.subList(0, 4);
+        for (Ball b : cands) {
+            float[] hv = hsv(b.rgb);
             float[] d = aim(px, b, balls, l, t, w, h);
             if (d == null) continue;
             float sc = lastAimScore * (1 - 2 * hv[1]) * (1 - b.satFrac);   // เส้นยื่นชัด × ขาวจริง
@@ -390,6 +418,7 @@ public final class PoolVision {
                 boolean inBall = false;
                 for (Ball b : balls) if (b != cue && Math.hypot(b.x - x, b.y - y) < b.d * 0.55f) { inBall = true; break; }
                 if (inBall) continue;
+                if (nearOurs(x, y, 5)) continue;
                 int p = px.rgb(Math.round(x), Math.round(y));
                 tot++;
                 if (ours(p) || cd(p, cloth) < 60) continue;
@@ -419,7 +448,7 @@ public final class PoolVision {
                 if (x < l || y < t || x > l + w || y > t + h) continue;
                 boolean inBall = false;
                 for (Ball b2 : balls) if (b2 != cue && Math.hypot(b2.x - x, b2.y - y) < b2.d * 0.55f) { inBall = true; break; }
-                if (inBall) continue;
+                if (inBall || nearOurs(x, y, 5)) continue;
                 int p = px.rgb(Math.round(x), Math.round(y));
                 if (ours(p) || cd(p, cloth) < 60) continue;
                 if (bestGS > 0.35f) { float[] hv = hsv(p); if (hv[2] - hv[1] < 0.5f) continue; }

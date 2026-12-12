@@ -237,7 +237,18 @@ public class CaptureService extends Service {
     private PoolVision.Ball lastCue;
     private long lastCueAt;
 
+    private int poolTicks;
+
     private void poolTick() {
+        try {
+            poolTickInner();
+        } catch (Throwable t) {
+            Log.e(TAG, "poolTick", t);
+            post(null, "สนุกเกอร์ผิดพลาด: " + t.getClass().getSimpleName() + " " + t.getMessage());
+        }
+    }
+
+    private void poolTickInner() {
         if (calibrating || reader == null) return;
         if (!poolCal) {
             if (++poolMsg % 30 == 1) post(null, "แตะปุ่มลอย ⌖ ตอนเห็นโต๊ะ เพื่อหาโต๊ะ (กดค้าง = ลากกรอบเอง)");
@@ -277,11 +288,17 @@ public class CaptureService extends Service {
                 return;
             }
             if (cue == null) {
+                PoolVision.ignoreSegs = new java.util.ArrayList<>();
                 ui.post(() -> overlay.setTrace(pl, pt, pw, ph, null, null,
                         "ลากไม้คิวเพื่อเล็ง (อ่านได้ " + ballsF.size() + " ลูก)"));
                 return;
             }
             PoolVision.Trace tr = PoolVision.trace(cue, dir, balls, pl, pt, pw, ph);
+            // จำเส้นที่จะวาด เพื่อเฟรมถัดไปจะได้ไม่อ่านเส้นของเราเองเป็นของในเกม
+            List<float[]> segs = new java.util.ArrayList<>();
+            for (List<float[]> path : java.util.Arrays.asList(tr.cuePath, tr.objPath))
+                for (int i = 1; i < path.size(); i++) segs.add(new float[]{path.get(i - 1)[0], path.get(i - 1)[1], path.get(i)[0], path.get(i)[1]});
+            PoolVision.ignoreSegs = segs;
             String text;
             if (tr.hit == null) text = tr.cuePocket >= 0 ? "ลูกขาวลงหลุม! (ฟาวล์)" : "ไม่โดนลูกไหน";
             else {
