@@ -232,38 +232,69 @@ public class CaptureService extends Service {
         return true;
     }
 
+    private List<PoolVision.Ball> poolBalls;
+    private int poolFrame;
+
     private void poolTick() {
         if (calibrating || reader == null) return;
         if (!poolCal) {
-            if (++poolMsg % 12 == 1) post(null, "แตะปุ่มลอย ⌖ ตอนเห็นโต๊ะ เพื่อหาโต๊ะ (กดค้าง = ลากกรอบเอง)");
+            if (++poolMsg % 30 == 1) post(null, "แตะปุ่มลอย ⌖ ตอนเห็นโต๊ะ เพื่อหาโต๊ะ (กดค้าง = ลากกรอบเอง)");
             return;
         }
         Image img = reader.acquireLatestImage();
-        if (img == null) return;   // จอนิ่ง: ผลเดิมยังใช้ได้
-        List<PoolVision.Ball> balls;
+        if (img == null) return;   // จอนิ่ง: เส้นเดิมยังใช้ได้
         try {
             Image.Plane plane = img.getPlanes()[0];
             final ByteBuffer buf = plane.getBuffer();
             final int rs = plane.getRowStride(), ps = plane.getPixelStride();
             final int w = img.getWidth(), h = img.getHeight();
-            balls = PoolVision.balls((x, y) -> {
+            BoardReader.Pixels P = (x, y) -> {
                 if (x < 0) x = 0;
                 if (y < 0) y = 0;
                 if (x >= w) x = w - 1;
                 if (y >= h) y = h - 1;
                 int o = y * rs + x * ps;
                 return ((buf.get(o) & 255) << 16) | ((buf.get(o + 1) & 255) << 8) | (buf.get(o + 2) & 255);
-            }, pl, pt, pw, ph, bubbleLp == null ? null
-                    : new float[]{bubbleLp.x, bubbleLp.y, bubbleLp.width, bubbleLp.height});   // ไม่นับปุ่มลอยของแอพเองเป็นลูก
+            };
+            float[] ign = bubbleLp == null ? null : new float[]{bubbleLp.x, bubbleLp.y, bubbleLp.width, bubbleLp.height};
+            // ตำแหน่งลูกอ่านทุก 3 เฟรม (ลูกนิ่งตอนเล็ง) ส่วนทิศเล็งอ่านทุกเฟรม
+            if (poolBalls == null || ++poolFrame % 3 == 0) poolBalls = PoolVision.balls(P, pl, pt, pw, ph, ign);
+            List<PoolVision.Ball> balls = poolBalls;
+            PoolVision.Ball cue = null;
+            for (PoolVision.Ball b : balls) if (b.cue) cue = b;
+            final PoolVision.Ball cueF = cue;
+            if (sp.getInt("poolStyle", 0) == 1) {
+                poolSuggest(balls, cue);
+                return;
+            }
+            if (cue == null) {
+                ui.post(() -> overlay.setTrace(pl, pt, pw, ph, null, null, "ไม่เห็นลูกขาว (อ่านได้ " + balls.size() + " ลูก)"));
+                return;
+            }
+            float[] dir = PoolVision.aim(P, cue, balls, pl, pt, pw, ph);
+            if (dir == null) {
+                ui.post(() -> overlay.setTrace(pl, pt, pw, ph, null, cueF, "ลากไม้คิวเพื่อเล็ง"));
+                return;
+            }
+            PoolVision.Trace tr = PoolVision.trace(cue, dir, balls, pl, pt, pw, ph);
+            String text;
+            if (tr.hit == null) text = tr.cuePocket >= 0 ? "ลูกขาวลงหลุม! (ฟาวล์)" : "ไม่โดนลูกไหน";
+            else {
+                text = "ชนลูก" + tr.hit.name + (tr.objPocket >= 0 ? " → ลงหลุม" + PoolVision.POCKETS[tr.objPocket] + " ✓" : " → ไม่ลง");
+                if (tr.cuePocket >= 0) text += " · ลูกขาวตามลง!";
+            }
+            final String tx = text;
+            ui.post(() -> overlay.setTrace(pl, pt, pw, ph, tr, cueF, tx));
         } finally {
             img.close();
         }
-        // ลูกต้องนิ่ง 2 เฟรมติดกันก่อนคำนวณ
+    }
+
+    /** แบบเดิม: แนะนำช็อตที่ลงง่ายที่สุด (ใช้เมื่อเลือก "แนะนำช็อต") */
+    private void poolSuggest(List<PoolVision.Ball> balls, PoolVision.Ball cue) {
         boolean stable = sameBalls(balls, poolPending);
         poolPending = balls;
         if (!stable) return;
-        PoolVision.Ball cue = null;
-        for (PoolVision.Ball b : balls) if (b.cue) cue = b;
         StringBuilder sig = new StringBuilder();
         for (PoolVision.Ball b : balls) sig.append(Math.round(b.x / (b.d / 2))).append(',').append(Math.round(b.y / (b.d / 2))).append(';');
         if (sig.toString().equals(poolShown)) return;
@@ -276,7 +307,7 @@ public class CaptureService extends Service {
         int f = sp.getInt("poolTarget", 0);
         List<PoolVision.Shot> shots = PoolVision.shots(balls, pl, pt, pw, ph, f == 1 ? "แดง" : f == 2 ? "สี" : null);
         if (shots.isEmpty()) {
-            ui.post(() -> overlay.setPool(pl, pt, pw, ph, null, cueF, "ไม่มีช็อตลงตรงๆ · เล่นเซฟ (อ่านได้ " + balls.size() + " ลูก)"));
+            ui.post(() -> overlay.setPool(pl, pt, pw, ph, null, cueF, "ไม่มีช็อตลงตรงๆ · เล่นเซฟ"));
             return;
         }
         PoolVision.Shot best = shots.get(0);
@@ -285,184 +316,6 @@ public class CaptureService extends Service {
         String text = "แทงลูก" + best.target.name + " → หลุม" + PoolVision.POCKETS[best.pocket]
                 + " · มุมตัด " + Math.round(best.cutDeg) + "° · แรง" + power;
         ui.post(() -> overlay.setPool(pl, pt, pw, ph, best, cueF, text));
-    }
-
-    /* ---------- ปุ่มลอย: แตะ = จัดกรอบอัตโนมัติ, กดค้าง = จัดเอง, ลาก = ย้าย ---------- */
-    private android.widget.TextView bubble;
-    private WindowManager.LayoutParams bubbleLp;
-    private volatile boolean autoBusy = false;
-
-    private void addBubble() {
-        float d = getResources().getDisplayMetrics().density;
-        bubble = new android.widget.TextView(this);
-        bubble.setText("⌖");
-        bubble.setTextSize(26);
-        bubble.setTextColor(0xFFFFFFFF);
-        bubble.setGravity(Gravity.CENTER);
-        android.graphics.drawable.GradientDrawable bgd = new android.graphics.drawable.GradientDrawable();
-        bgd.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        bgd.setColor(0xCC1B1410);
-        bgd.setStroke(Math.round(2 * d), 0xFF00E5FF);
-        bubble.setBackground(bgd);
-        int size = Math.round(52 * d);
-        bubbleLp = new WindowManager.LayoutParams(size, size,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT);
-        bubbleLp.gravity = Gravity.TOP | Gravity.START;
-        bubbleLp.x = sp.getInt("bubX", Math.round(8 * d));
-        bubbleLp.y = sp.getInt("bubY", Math.round(160 * d));
-        final float slop = 10 * d;
-        bubble.setOnTouchListener(new android.view.View.OnTouchListener() {
-            float sx, sy;
-            int ox, oy;
-            boolean moved;
-            final Runnable longPress = () -> {
-                moved = true;
-                startCalibration();
-            };
-
-            @Override
-            public boolean onTouch(android.view.View v, android.view.MotionEvent e) {
-                switch (e.getActionMasked()) {
-                    case android.view.MotionEvent.ACTION_DOWN:
-                        sx = e.getRawX();
-                        sy = e.getRawY();
-                        ox = bubbleLp.x;
-                        oy = bubbleLp.y;
-                        moved = false;
-                        ui.postDelayed(longPress, 600);
-                        return true;
-                    case android.view.MotionEvent.ACTION_MOVE:
-                        float dx = e.getRawX() - sx, dy = e.getRawY() - sy;
-                        if (!moved && Math.hypot(dx, dy) > slop) {
-                            moved = true;
-                            ui.removeCallbacks(longPress);
-                        }
-                        if (moved && !calibrating) {
-                            bubbleLp.x = Math.round(ox + dx);
-                            bubbleLp.y = Math.round(oy + dy);
-                            try {
-                                wm.updateViewLayout(bubble, bubbleLp);
-                            } catch (Throwable ignored) {
-                            }
-                        }
-                        return true;
-                    case android.view.MotionEvent.ACTION_UP:
-                        ui.removeCallbacks(longPress);
-                        if (moved) sp.edit().putInt("bubX", bubbleLp.x).putInt("bubY", bubbleLp.y).apply();
-                        else autoFind(false, 450);
-                        return true;
-                    default:
-                        ui.removeCallbacks(longPress);
-                        return true;
-                }
-            }
-        });
-        wm.addView(bubble, bubbleLp);
-    }
-
-    private void saveCalib(float nl, float nt, float ns) {
-        bl = nl;
-        bt = nt;
-        bs = ns;
-        sp.edit().putFloat(orient + "bl", bl / sw).putFloat(orient + "bt", bt / sh)
-                .putFloat(orient + "bs", bs / sw).apply();
-        calibrated = true;
-        overlay.setBoard(bl, bt, bs);
-        bg.post(() -> {
-            lastStable = null;
-            haveRead = false;
-            mapper.reset();
-            pending = null;
-            pendingCount = 0;
-        });
-    }
-
-    /** ซ่อนทุกอย่างที่วาดทับ รอภาพสะอาด แล้วหากรอบกระดานเอง */
-    private void autoFind(boolean manualOnFail, long delay) {
-        if (autoBusy || calib != null) return;
-        autoBusy = true;
-        calibrating = true;
-        gen++;
-        engine.cancel = true;
-        overlay.setVisibility(android.view.View.INVISIBLE);
-        if (bubble != null) bubble.setVisibility(android.view.View.INVISIBLE);
-        bg.postDelayed(() -> {
-            float[] r = null;
-            try {
-                Image img = null;
-                for (int k = 0; k < 15 && img == null; k++) {
-                    img = reader.acquireLatestImage();
-                    if (img == null) SystemClockSleep(100);
-                }
-                if (img != null) {
-                    int w = img.getWidth(), h = img.getHeight();
-                    int[] px = new int[w * h];
-                    try {
-                        Image.Plane pl = img.getPlanes()[0];
-                        ByteBuffer buf = pl.getBuffer();
-                        int rs = pl.getRowStride(), ps = pl.getPixelStride();
-                        for (int y = 0; y < h; y++) {
-                            int o = y * rs;
-                            for (int x = 0; x < w; x++, o += ps) {
-                                px[y * w + x] = ((buf.get(o) & 255) << 16) | ((buf.get(o + 1) & 255) << 8) | (buf.get(o + 2) & 255);
-                            }
-                        }
-                    } finally {
-                        img.close();
-                    }
-                    r = sp.getInt("mode", 0) == 3 ? PoolVision.findTable(px, w, h)
-                            : BoardFinder.find(px, w, h, sp.getInt("mode", 0) != 0);
-                }
-            } catch (Throwable t) {
-                Log.e(TAG, "autoFind", t);
-            }
-            final float[] res = r;
-            ui.post(() -> {
-                overlay.setVisibility(android.view.View.VISIBLE);
-                if (bubble != null) bubble.setVisibility(android.view.View.VISIBLE);
-                autoBusy = false;
-                if (sp.getInt("mode", 0) == 3) {
-                    calibrating = false;
-                    if (res != null) {
-                        savePool(res[0], res[1], res[2], res[3]);
-                        post(null, "เจอโต๊ะแล้ว · ถ้าเส้นกรอบไม่ตรงขอบผ้า กดค้างปุ่มลอยเพื่อจัดเอง");
-                    } else if (manualOnFail) {
-                        startCalibration();
-                    } else {
-                        post(null, "หาโต๊ะไม่เจอ: กดค้างปุ่มลอยเพื่อลากกรอบเอง");
-                    }
-                    return;
-                }
-                if (res != null) {
-                    saveCalib(res[0], res[1], res[2]);
-                    boolean chess = sp.getInt("mode", 0) != 0;
-                    overlay.show(null, chess ? "จัดกรอบแล้ว · กำลังจำหมากจากตำแหน่งเริ่ม" : "จัดกรอบอัตโนมัติแล้ว");
-                    if (chess) {
-                        forceLearn = true; // หมากรุก: แตะปุ่มตอนตำแหน่งเริ่ม = สั่งให้จำหมากเลย
-                        lastCells = null;
-                    }
-                    calibrating = false;
-                } else if (sp.getInt("mode", 0) != 0 && calibrated) {
-                    // หากรอบไม่เจอ (เช่นกระดานหมากรุกไทยสีเดียว) แต่มีกรอบเดิม: ใช้กรอบเดิมแล้วจำหมาก
-                    forceLearn = true;
-                    lastCells = null;
-                    overlay.show(null, "ใช้กรอบเดิม · กำลังจำหมาก (ถ้ากรอบเพี้ยน กดค้างปุ่มลอยเพื่อจัดเอง)");
-                    calibrating = false;
-                } else if (manualOnFail) {
-                    calibrating = false;
-                    startCalibration();
-                } else {
-                    overlay.show(null, "หากระดานไม่เจอ: เปิดหน้ากระดานแล้วแตะใหม่ / กดค้างเพื่อจัดเอง");
-                    calibrating = false;
-                }
-            });
-        }, delay);
-    }
-
-    private static void SystemClockSleep(long ms) {
-        android.os.SystemClock.sleep(ms);
     }
 
     private void readMetrics() {
@@ -608,7 +461,7 @@ public class CaptureService extends Service {
             } catch (Throwable t) {
                 Log.e(TAG, "tick", t);
             }
-            if (running) bg.postDelayed(this, 250);
+            if (running) bg.postDelayed(this, sp.getInt("mode", 0) == 3 ? 90 : 250);   // สนุกเกอร์: อัปเดตเส้นถี่ขึ้น
         }
     };
 

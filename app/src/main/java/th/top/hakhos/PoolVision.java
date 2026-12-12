@@ -149,7 +149,7 @@ public final class PoolVision {
         for (int y = edge; y < gh - edge; y++) {
             for (int x = edge; x < gw - edge; x++) {
                 int bi = Math.min(by - 1, y * by / gh) * bx + Math.min(bx - 1, x * bx / gw);
-                m[y * gw + x] = cd(g[y * gw + x], bg[bi]) > 38;
+                m[y * gw + x] = cd(g[y * gw + x], bg[bi]) > 38 && !ours(g[y * gw + x]);
             }
         }
         // ระยะถึงขอบก้อน (chamfer): กลางลูกมีค่าสูงสุด ≈ รัศมี, เส้นบางๆ (เส้นเล็ง/ไม้คิว) มีค่าต่ำ
@@ -265,7 +265,7 @@ public final class PoolVision {
                     if (m[yy * gw + xx]) ro++;
                 }
             }
-            if (rt > 0 && ro > rt * 0.55f) continue;
+            if (rt > 0 && ro > rt * 0.7f) continue;
             float wx = l + c[1] * st, wy = t + c[2] * st;
             if (ignore != null && wx > ignore[0] - R * st && wx < ignore[0] + ignore[2] + R * st
                     && wy > ignore[1] - R * st && wy < ignore[1] + ignore[3] + R * st) continue;
@@ -279,6 +279,200 @@ public final class PoolVision {
             out.add(b);
         }
         return out;
+    }
+
+    /* ---------------- เส้นเล็งเรียลไทม์ ---------------- */
+
+    /** สีที่แอพใช้วาดเส้นเอง (ต้องไม่เอาไปนับเป็นเส้นของเกม/เป็นลูก) */
+    public static final int OUR_CUE = 0x00FFFF, OUR_OBJ = 0xFF00FF;
+
+    public static boolean ours(int p) {
+        return cd(p, OUR_CUE) < 90 || cd(p, OUR_OBJ) < 90;
+    }
+
+    /**
+     * หาทิศที่กำลังเล็ง: สแกนรอบลูกขาว หาเส้นบางที่ยื่นออกไป (เส้นเล็งสีขาวของเกม = ทิศแทง, ไม้คิว = กลับทิศ)
+     * คืน {dx, dy} หน่วยเวกเตอร์ หรือ null
+     */
+    public static float[] aim(BoardReader.Pixels px, Ball cue, List<Ball> balls, float l, float t, float w, float h) {
+        float D = cue.d;
+        float r0 = D * 0.62f, r1 = D * 6f;
+        int cloth = clothNear(px, cue, D);
+        float bestS = 0, bestA = 0, bestWhite = 0;
+        float bestGS = 0, bestGA = 0;   // เส้นสีขาว (เส้นเล็งของเกม)
+        for (int ai = 0; ai < 720; ai++) {
+            double a = ai * Math.PI / 360;
+            float dx = (float) Math.cos(a), dy = (float) Math.sin(a);
+            int hit = 0, tot = 0;
+            float white = 0;
+            for (float r = r0; r <= r1; r += 2f) {
+                float x = cue.x + dx * r, y = cue.y + dy * r;
+                if (x < l || y < t || x > l + w || y > t + h) break;
+                boolean inBall = false;
+                for (Ball b : balls) if (b != cue && Math.hypot(b.x - x, b.y - y) < b.d * 0.55f) { inBall = true; break; }
+                if (inBall) continue;
+                int p = px.rgb(Math.round(x), Math.round(y));
+                tot++;
+                if (ours(p) || cd(p, cloth) < 60) continue;
+                hit++;
+                float[] hv = hsv(p);
+                white += hv[2] - hv[1];
+            }
+            if (tot < 8) continue;
+            float sc = hit / (float) tot;
+            float wv = hit == 0 ? 0 : white / hit;
+            if (sc > bestS) { bestS = sc; bestA = (float) a; bestWhite = wv; }
+            if (wv > 0.6f && sc > bestGS) { bestGS = sc; bestGA = (float) a; }
+        }
+        float a;
+        if (bestGS > 0.35f) a = bestGA;                     // เส้นเล็งสีขาวของเกม
+        else if (bestS > 0.45f) a = bestA + (float) Math.PI; // ไม้คิว: แทงไปทางตรงข้าม
+        else return null;
+        // ปรับให้แม่น: เก็บจุดของเส้นในแถบแคบรอบมุมหยาบ แล้วหาทิศเส้นตรงที่พอดีที่สุด (ระยะไกลคลาดนิดเดียวก็พลาด)
+        float base = bestGS > 0.35f ? bestGA : bestA;
+        float bx = (float) Math.cos(base), by = (float) Math.sin(base);
+        double sxx = 0, sxy = 0, syy = 0, mx = 0, my = 0;
+        int nn = 0;
+        java.util.List<float[]> pts = new ArrayList<>();
+        for (float r = r0; r <= r1; r += 1.5f) {
+            for (float off = -D * 0.25f; off <= D * 0.25f; off += 1.5f) {
+                float x = cue.x + bx * r - by * off, y = cue.y + by * r + bx * off;
+                if (x < l || y < t || x > l + w || y > t + h) continue;
+                boolean inBall = false;
+                for (Ball b2 : balls) if (b2 != cue && Math.hypot(b2.x - x, b2.y - y) < b2.d * 0.55f) { inBall = true; break; }
+                if (inBall) continue;
+                int p = px.rgb(Math.round(x), Math.round(y));
+                if (ours(p) || cd(p, cloth) < 60) continue;
+                if (bestGS > 0.35f) { float[] hv = hsv(p); if (hv[2] - hv[1] < 0.5f) continue; }
+                pts.add(new float[]{x, y});
+                mx += x; my += y; nn++;
+            }
+        }
+        float ang = base;
+        if (nn >= 6) {
+            mx /= nn; my /= nn;
+            for (float[] q : pts) { double ux = q[0] - mx, uy = q[1] - my; sxx += ux * ux; sxy += ux * uy; syy += uy * uy; }
+            double th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+            float fx = (float) Math.cos(th), fy = (float) Math.sin(th);
+            if (fx * bx + fy * by < 0) { fx = -fx; fy = -fy; }
+            // เส้นต้องเริ่มที่ลูกขาว: ใช้ทิศจากลูกขาวไปจุดกึ่งกลางของจุดเส้น ผสมกับทิศเส้น
+            float cx = (float) mx - cue.x, cy = (float) my - cue.y, cl = (float) Math.hypot(cx, cy);
+            if (cl > 1) { fx = fx + cx / cl; fy = fy + cy / cl; float fl = (float) Math.hypot(fx, fy); fx /= fl; fy /= fl; }
+            ang = (float) Math.atan2(fy, fx);
+        }
+        a = ang + (bestGS > 0.35f ? 0 : (float) Math.PI);
+        return new float[]{(float) Math.cos(a), (float) Math.sin(a)};
+    }
+
+    private static int clothNear(BoardReader.Pixels px, Ball cue, float D) {
+        int[] r = new int[16], g = new int[16], b = new int[16];
+        int n = 0;
+        for (int k = 0; k < 16; k++) {
+            double a = k * Math.PI / 8;
+            int p = px.rgb(Math.round(cue.x + (float) Math.cos(a) * D * 1.6f), Math.round(cue.y + (float) Math.sin(a) * D * 1.6f));
+            r[n] = (p >> 16) & 255; g[n] = (p >> 8) & 255; b[n] = p & 255; n++;
+        }
+        Arrays.sort(r); Arrays.sort(g); Arrays.sort(b);
+        return r[8] << 16 | g[8] << 8 | b[8];
+    }
+
+    /** ผลจำลอง: เส้นทางลูกขาว, เส้นทางลูกที่ถูกชน, ลูกที่ถูกชน, หลุมที่ลง (-1 = ไม่ลง) */
+    public static final class Trace {
+        public final List<float[]> cuePath = new ArrayList<>(), objPath = new ArrayList<>();
+        public Ball hit;
+        public int cuePocket = -1, objPocket = -1;
+        public float gx, gy;
+    }
+
+    private static float[][] pockets(float l, float t, float w, float h) {
+        boolean horiz = w >= h;
+        return horiz ? new float[][]{{l, t}, {l + w / 2, t}, {l + w, t}, {l, t + h}, {l + w / 2, t + h}, {l + w, t + h}}
+                : new float[][]{{l, t}, {l, t + h / 2}, {l, t + h}, {l + w, t}, {l + w, t + h / 2}, {l + w, t + h}};
+    }
+
+    /**
+     * วิ่งลูกจาก (x,y) ทิศ (dx,dy): เด้งราง (มุมตกกระทบ = มุมสะท้อน) จนชนลูก ลงหลุม หรือครบระยะ
+     * คืนลูกที่ชน (และใส่จุดชนไว้ท้าย path) หรือ null
+     */
+    private static Ball run(float x, float y, float dx, float dy, Ball self, List<Ball> balls, float l, float t, float w, float h,
+                            float maxLen, List<float[]> path, int[] pocketOut) {
+        float D = self.d, r = D / 2;
+        float minX = l + r, maxX = l + w - r, minY = t + r, maxY = t + h - r;
+        float[][] P = pockets(l, t, w, h);
+        path.add(new float[]{x, y});
+        float left = maxLen;
+        for (int bounce = 0; bounce < 6 && left > 1; bounce++) {
+            // ชนลูกก่อนไหม
+            float tBall = Float.MAX_VALUE;
+            Ball hit = null;
+            for (Ball b : balls) {
+                if (b == self) continue;
+                float ox = b.x - x, oy = b.y - y;
+                float proj = ox * dx + oy * dy;
+                if (proj <= 0) continue;
+                float perp2 = ox * ox + oy * oy - proj * proj;
+                float rr = (self.d + b.d) / 2;
+                if (perp2 >= rr * rr) continue;
+                float tt = proj - (float) Math.sqrt(rr * rr - perp2);
+                if (tt > 0.5f && tt < tBall) { tBall = tt; hit = b; }
+            }
+            // ชนรางเมื่อไร
+            float tx = dx > 1e-6 ? (maxX - x) / dx : dx < -1e-6 ? (minX - x) / dx : Float.MAX_VALUE;
+            float ty = dy > 1e-6 ? (maxY - y) / dy : dy < -1e-6 ? (minY - y) / dy : Float.MAX_VALUE;
+            float tWall = Math.max(0, Math.min(tx, ty));
+            float tEnd = Math.min(Math.min(tBall, tWall), left);
+            // ผ่านปากหลุมไหม
+            for (int pi = 0; pi < 6; pi++) {
+                float qx = P[pi][0] - x, qy = P[pi][1] - y;
+                float u = Math.max(0, Math.min(tEnd + D, qx * dx + qy * dy));
+                float cx = x + dx * u - P[pi][0], cy = y + dy * u - P[pi][1];
+                float cap = (pi == 1 || pi == 4) ? D * 0.85f : D * 1.05f;
+                if (cx * cx + cy * cy < cap * cap && u <= tEnd + D * 0.6f) {
+                    path.add(new float[]{P[pi][0], P[pi][1]});
+                    pocketOut[0] = pi;
+                    return null;
+                }
+            }
+            x += dx * tEnd;
+            y += dy * tEnd;
+            path.add(new float[]{x, y});
+            left -= tEnd;
+            if (hit != null && tEnd == tBall) return hit;
+            if (tEnd >= left + tEnd - 0.01f && tEnd < tWall) break;   // หมดระยะ
+            if (tx <= ty) dx = -dx; else dy = -dy;
+            if (Math.abs(tx - ty) < 0.5f) { dx = -dx; dy = -dy; }
+        }
+        return null;
+    }
+
+    public static Trace trace(Ball cue, float[] dir, List<Ball> balls, float l, float t, float w, float h) {
+        Trace tr = new Trace();
+        float L = Math.max(w, h);
+        int[] pk = {-1};
+        Ball hit = run(cue.x, cue.y, dir[0], dir[1], cue, balls, l, t, w, h, L * 2.5f, tr.cuePath, pk);
+        tr.cuePocket = pk[0];
+        if (hit == null) return tr;
+        tr.hit = hit;
+        float[] c = tr.cuePath.get(tr.cuePath.size() - 1);   // ตำแหน่งลูกขาวตอนชน
+        tr.gx = c[0];
+        tr.gy = c[1];
+        // ลูกเป้าวิ่งตามแนวเส้นเชื่อมจุดศูนย์กลาง
+        float nx = hit.x - c[0], ny = hit.y - c[1], nl = (float) Math.hypot(nx, ny);
+        nx /= nl; ny /= nl;
+        int[] pk2 = {-1};
+        run(hit.x, hit.y, nx, ny, hit, balls, l, t, w, h, L * 2f, tr.objPath, pk2);
+        tr.objPocket = pk2[0];
+        // ลูกขาวเบี่ยงออกตามแนวสัมผัส (กฎ 90°)
+        float dot = dir[0] * nx + dir[1] * ny;
+        float txv = dir[0] - dot * nx, tyv = dir[1] - dot * ny, tl = (float) Math.hypot(txv, tyv);
+        if (tl > 0.08f) {
+            List<float[]> after = new ArrayList<>();
+            int[] pk3 = {-1};
+            run(c[0], c[1], txv / tl, tyv / tl, cue, balls, l, t, w, h, L * 0.9f * tl, after, pk3);
+            for (int i = 1; i < after.size(); i++) tr.cuePath.add(after.get(i));
+            if (pk3[0] >= 0) tr.cuePocket = pk3[0];
+        }
+        return tr;
     }
 
     /* ---------------- คำนวณช็อต ---------------- */

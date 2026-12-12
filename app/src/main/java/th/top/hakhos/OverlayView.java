@@ -56,6 +56,7 @@ public class OverlayView extends View {
 
     public void setPool(float l, float t, float w, float h, PoolVision.Shot s, PoolVision.Ball cue, String text) {
         poolMode = true;
+        trace = null;
         tl = l; tt = t; tw = w; th = h;
         shot = s;
         cueBall = cue;
@@ -71,7 +72,54 @@ public class OverlayView extends View {
         postInvalidate();
     }
 
+    private PoolVision.Trace trace;
+
+    public void setTrace(float l, float t, float w, float h, PoolVision.Trace tr, PoolVision.Ball cue, String text) {
+        poolMode = true;
+        tl = l; tt = t; tw = w; th = h;
+        trace = tr;
+        shot = null;
+        cueBall = cue;
+        banner = text;
+        move = null;
+        seen = null;
+        postInvalidate();
+    }
+
+    private void poly(Canvas cv, java.util.List<float[]> pts, int color) {
+        if (pts == null || pts.size() < 2) return;
+        line.setColor(color);
+        line.setStrokeWidth(2.5f * dp);
+        line.setStrokeCap(Paint.Cap.ROUND);
+        for (int i = 1; i < pts.size(); i++) cv.drawLine(pts.get(i - 1)[0], pts.get(i - 1)[1], pts.get(i)[0], pts.get(i)[1], line);
+    }
+
     private void drawPool(Canvas cv) {
+        if (trace != null && cueBall != null) {
+            // สีเฉพาะของแอพ (ฟ้าสด/ชมพูสด) เพื่อไม่ให้แอพอ่านเส้นตัวเองเป็นเส้นของเกม
+            poly(cv, trace.cuePath, 0xFF00FFFF);
+            poly(cv, trace.objPath, 0xFFFF00FF);
+            Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+            ring.setStyle(Paint.Style.STROKE);
+            ring.setStrokeWidth(2f * dp);
+            if (trace.hit != null) {
+                ring.setColor(0xFF00FFFF);
+                cv.drawCircle(trace.gx, trace.gy, cueBall.d / 2f, ring);
+            }
+            if (trace.objPocket >= 0 && !trace.objPath.isEmpty()) {
+                float[] q = trace.objPath.get(trace.objPath.size() - 1);
+                ring.setColor(0xFF2BD66B);
+                ring.setStrokeWidth(4f * dp);
+                cv.drawCircle(q[0], q[1], cueBall.d * 0.9f, ring);
+            }
+            if (trace.cuePocket >= 0 && !trace.cuePath.isEmpty()) {
+                float[] q = trace.cuePath.get(trace.cuePath.size() - 1);
+                ring.setColor(0xFFFF3B30);
+                ring.setStrokeWidth(4f * dp);
+                cv.drawCircle(q[0], q[1], cueBall.d * 0.9f, ring);
+            }
+            return;
+        }
         outline.setColor(0x6600E5FF);
         cv.drawRect(tl, tt, tl + tw, tt + th, outline);
         outline.setColor(0x9900E5FF);
