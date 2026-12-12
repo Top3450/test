@@ -234,6 +234,8 @@ public class CaptureService extends Service {
 
     private List<PoolVision.Ball> poolBalls;
     private int poolFrame;
+    private PoolVision.Ball lastCue;
+    private long lastCueAt;
 
     private void poolTick() {
         if (calibrating || reader == null) return;
@@ -262,13 +264,22 @@ public class CaptureService extends Service {
             List<PoolVision.Ball> balls = poolBalls;
             PoolVision.Ball cue = null;
             for (PoolVision.Ball b : balls) if (b.cue) cue = b;
+            // อ่านลูกขาวไม่เห็นชั่วคราว (เช่นโดนเส้นเล็งของเกมทับ): ใช้ตำแหน่งล่าสุดไม่เกิน 2 วินาที
+            long now = System.currentTimeMillis();
+            if (cue != null) { lastCue = cue; lastCueAt = now; }
+            else if (lastCue != null && now - lastCueAt < 2000) {
+                boolean taken = false;
+                for (PoolVision.Ball b : balls) if (Math.hypot(b.x - lastCue.x, b.y - lastCue.y) < b.d * 0.6f) { taken = true; b.cue = true; cue = b; }
+                if (!taken) { balls = new java.util.ArrayList<>(balls); balls.add(lastCue); cue = lastCue; }
+            }
             final PoolVision.Ball cueF = cue;
+            final List<PoolVision.Ball> ballsF = balls;
             if (sp.getInt("poolStyle", 0) == 1) {
                 poolSuggest(balls, cue);
                 return;
             }
             if (cue == null) {
-                ui.post(() -> overlay.setTrace(pl, pt, pw, ph, null, null, "ไม่เห็นลูกขาว (อ่านได้ " + balls.size() + " ลูก)"));
+                ui.post(() -> overlay.setTrace(pl, pt, pw, ph, null, null, "ไม่เห็นลูกขาว (อ่านได้ " + ballsF.size() + " ลูก) · เช็กกรอบโต๊ะ"));
                 return;
             }
             float[] dir = PoolVision.aim(P, cue, balls, pl, pt, pw, ph);

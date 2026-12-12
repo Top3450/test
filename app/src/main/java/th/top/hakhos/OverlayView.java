@@ -86,19 +86,30 @@ public class OverlayView extends View {
         postInvalidate();
     }
 
-    private void poly(Canvas cv, java.util.List<float[]> pts, int color) {
+    /** วาดเส้นทาง โดยเว้นช่วงแรกในรัศมีลูก (ห้ามทับตัวลูก ไม่งั้นแอพจะอ่านลูกตัวเองไม่ออกในเฟรมถัดไป) */
+    private void poly(Canvas cv, java.util.List<float[]> pts, int color, float skip) {
         if (pts == null || pts.size() < 2) return;
         line.setColor(color);
         line.setStrokeWidth(2.5f * dp);
         line.setStrokeCap(Paint.Cap.ROUND);
-        for (int i = 1; i < pts.size(); i++) cv.drawLine(pts.get(i - 1)[0], pts.get(i - 1)[1], pts.get(i)[0], pts.get(i)[1], line);
+        for (int i = 1; i < pts.size(); i++) {
+            float ax = pts.get(i - 1)[0], ay = pts.get(i - 1)[1], bx = pts.get(i)[0], by = pts.get(i)[1];
+            if (i == 1) {
+                float len = (float) Math.hypot(bx - ax, by - ay);
+                if (len <= skip) continue;
+                ax += (bx - ax) * skip / len;
+                ay += (by - ay) * skip / len;
+            }
+            cv.drawLine(ax, ay, bx, by, line);
+        }
     }
 
     private void drawPool(Canvas cv) {
         if (trace != null && cueBall != null) {
             // สีเฉพาะของแอพ (ฟ้าสด/ชมพูสด) เพื่อไม่ให้แอพอ่านเส้นตัวเองเป็นเส้นของเกม
-            poly(cv, trace.cuePath, 0xFF00FFFF);
-            poly(cv, trace.objPath, 0xFFFF00FF);
+            float skip = cueBall.d * 0.62f;
+            poly(cv, trace.cuePath, 0xFF00FFFF, skip);
+            poly(cv, trace.objPath, 0xFFFF00FF, skip);
             Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
             ring.setStyle(Paint.Style.STROKE);
             ring.setStrokeWidth(2f * dp);
