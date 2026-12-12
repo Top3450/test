@@ -194,7 +194,7 @@ public class CaptureService extends Service {
 
     /* ======================= โหมดสนุกเกอร์ / พูล ======================= */
     private float pl, pt, pw, ph;
-    private boolean poolCal;
+    private boolean poolCal, inPool;
     private List<PoolVision.Ball> poolPending;
     private String poolShown = "";
     private int poolMsg;
@@ -613,8 +613,13 @@ public class CaptureService extends Service {
 
     private void doTick() {
         if (sp.getInt("mode", 0) == 3) {
+            inPool = true;
             poolTick();
             return;
+        }
+        if (inPool) {   // เพิ่งเปลี่ยนจากโหมดสนุกเกอร์: กลับไปวาดแบบกระดาน
+            inPool = false;
+            ui.post(() -> overlay.clearPool());
         }
         if (calibrating || !calibrated || reader == null) return;
         Image img = reader.acquireLatestImage();
