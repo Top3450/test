@@ -14,6 +14,7 @@ public final class PoolVision {
         public int rgb;
         public String name;         // ชื่อสี
         public boolean cue, cluster;
+        public float satFrac;       // สัดส่วนจุดที่มีสีสด (ลูกขาวแทบไม่มี ลูกลายมีแถบสี)
     }
 
     public static final class Shot {
@@ -146,10 +147,24 @@ public final class PoolVision {
         }
         boolean[] m = new boolean[n];
         int edge = Math.max(1, Math.round(gh * 0.012f));
+        int[] dif = new int[n];
+        int[] hist = new int[766];
+        for (int y = 0; y < gh; y++) {
+            for (int x = 0; x < gw; x++) {
+                int bi = Math.min(by - 1, y * by / gh) * bx + Math.min(bx - 1, x * bx / gw);
+                int d = cd(g[y * gw + x], bg[bi]);
+                dif[y * gw + x] = d;
+                hist[d]++;
+            }
+        }
+        // เกณฑ์ปรับตามโต๊ะ: ลูกกินพื้นที่ไม่ถึง ~8% ของโต๊ะ จุดอื่นคือลายผ้า/แสงไล่สี
+        int acc = 0, p90 = 0;
+        for (int d = 0; d < 766; d++) { acc += hist[d]; if (acc >= n * 0.9f) { p90 = d; break; } }
+        int thr = Math.max(38, Math.min(90, p90 + 25));
         for (int y = edge; y < gh - edge; y++) {
             for (int x = edge; x < gw - edge; x++) {
-                int bi = Math.min(by - 1, y * by / gh) * bx + Math.min(bx - 1, x * bx / gw);
-                m[y * gw + x] = cd(g[y * gw + x], bg[bi]) > 38 && !ours(g[y * gw + x]);
+                int k = y * gw + x;
+                m[k] = dif[k] > thr && !ours(g[k]);
             }
         }
         // ระยะถึงขอบก้อน (chamfer): กลางลูกมีค่าสูงสุด ≈ รัศมี, เส้นบางๆ (เส้นเล็ง/ไม้คิว) มีค่าต่ำ
@@ -194,31 +209,54 @@ public final class PoolVision {
         java.util.Collections.sort(peaks);
         float minR = shortSide / 90f / st;
         float lastR = -1, bestScore = 0;
-        float maxR = Math.min(shortSide / 10f / st, peaks.get(peaks.size() - 1) / 3f);
-        List<List<Ball>> runs = new ArrayList<>();
-        for (float R = minR; R <= maxR + 0.01f; R *= 1.12f) runs.add(centersFor(R, dt, m, g, gw, gh, l, t, st, ignore));
-        // ไล่จากขนาดใหญ่ลงเล็ก: จำนวนลูกจะคงที่ช่วงขนาดลูกจริง แล้วกระโดดขึ้นเมื่อเริ่มนับจุดรบกวน → เอาก่อนกระโดด
-        int prev = -1;
-        for (int i = runs.size() - 1; i >= 0; i--) {
-            int c = runs.get(i).size();
-            if (DEBUG) System.out.println("run " + i + " n=" + c);
-            if (prev >= 2 && c > prev * 1.4f + 1) break;
-            if (c >= Math.max(1, prev)) out = runs.get(i);
-            if (c >= 2) prev = Math.max(prev, c);
+        // ขนาดลูก: ทดสอบทุกยอด DT ที่ขนาดของมันเอง เก็บเฉพาะยอดที่เป็นก้อนกลมจริง แล้วใช้ค่ากลาง
+        // (เส้นเล็ง/ไม้คิวบางเกิน, ขอบรางไม่กลม, ตัวหนังสือไม่ผ่านการทดสอบวงรอบ)
+        List<Float> rs = new ArrayList<>();
+        for (int y = 1; y < gh - 1; y++) for (int x = 1; x < gw - 1; x++) {
+            int i = y * gw + x, v = dt[i];
+            if (v < 3 * minR) continue;
+            if (v < dt[i - 1] || v < dt[i + 1] || v < dt[i - gw] || v < dt[i + gw]) continue;
+            float Rp = v / 3f;
+            if (round(x, y, Rp, m, gw, gh)) rs.add(Rp);
+            if (rs.size() > 300) break;
         }
-        // ลูกขาว = สว่างและสีจางที่สุด (ลูกลายครึ่งขาวจะจางน้อยกว่าลูกขาวล้วน)
+        if (rs.isEmpty()) return out;
+        java.util.Collections.sort(rs);
+        // หาลูกด้วยค่ากลาง (ทนขอบลูกที่จางๆ) แต่ใช้ขนาดจริงจากลูกเดี่ยว (ควอไทล์บน) ในการคำนวณการชน
+        float Rdet = rs.get(rs.size() / 2) + 0.5f;
+        float Rphys = rs.get(rs.size() * 3 / 4) + 0.5f;
+        out = centersFor(Rdet, dt, m, g, gw, gh, l, t, st, ignore);
+        for (Ball b : out) b.d = 2 * Rphys * st;
+        // ลูกขาว = สว่าง และแทบไม่มีจุดสีสด (ลูกลายมีแถบสีราว 30–50%)
         Ball cue = null;
         float bestW = -1;
         for (Ball b : out) {
             float[] hv = hsv(b.rgb);
-            float ws = hv[2] - 1.5f * hv[1];
+            if (hv[2] < 0.55f) continue;
+            float ws = hv[2] - 1.5f * hv[1] - 2f * b.satFrac;
             if (ws > bestW) { bestW = ws; cue = b; }
         }
-        if (cue != null && bestW > 0.45f) {
+        if (cue != null && bestW > 0.2f) {
             cue.cue = true;
             cue.name = "ขาว";
         }
         return out;
+    }
+
+    private static boolean round(int cx, int cy, float R, boolean[] m, int gw, int gh) {
+        int in = 0, tot = 0, ro = 0, rt = 0;
+        int lim = Math.round(R * 1.5f);
+        for (int dy = -lim; dy <= lim; dy++) {
+            for (int dx = -lim; dx <= lim; dx++) {
+                int xx = cx + dx, yy = cy + dy;
+                if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
+                float rr = (float) Math.hypot(dx, dy);
+                boolean mk = m[yy * gw + xx];
+                if (rr <= R * 0.9f) { tot++; if (mk) in++; }
+                else if (rr >= R * 1.2f && rr <= R * 1.5f) { rt++; if (mk) ro++; }
+            }
+        }
+        return tot > 0 && in >= tot * 0.8f && (rt == 0 || ro <= rt * 0.7f);
     }
 
     private static List<Ball> centersFor(float R, int[] dt, boolean[] m, int[] g, int gw, int gh, float l, float t, int st, float[] ignore) {
@@ -226,9 +264,11 @@ public final class PoolVision {
         // จุดศูนย์กลางลูก: DT สูง (≥0.66R) แต่ไม่เกินลูกจริงมาก (ตัดก้อนใหญ่อย่างเอฟเฟกต์) + ไม่ซ้อนกัน
         List<int[]> cand = new ArrayList<>();
         for (int y = 1; y < gh - 1; y++) for (int x = 1; x < gw - 1; x++) {
-            int v = dt[y * gw + x];
-            if (v >= 3 * R * 0.66f && v <= 3 * R * 1.6f) cand.add(new int[]{v, x, y});
+            int i = y * gw + x, v = dt[i];
+            if (v < 3 * R * 0.66f || v > 3 * R * 1.6f) continue;
+            cand.add(new int[]{v, x, y});
         }
+        if (cand.size() > 6000) return out;   // ภาพไม่ใช่โต๊ะ/กรอบผิด: ไม่เสียเวลาคิดต่อ
         cand.sort((p, q) -> q[0] - p[0]);
         List<float[]> acc = new ArrayList<>();
         for (int[] c : cand) {
@@ -236,9 +276,9 @@ public final class PoolVision {
             for (float[] a2 : acc) if (Math.hypot(a2[0] - c[1], a2[1] - c[2]) < R * 1.6f) { near = true; break; }
             if (near) continue;
             // ต้องกลม: ในรัศมี 0.9R เป็นเนื้อลูกเกือบทั้งหมด
-            int in = 0, tot = 0;
+            int in = 0, tot = 0, cin = 0, ctot = 0;
             long cr = 0, cg = 0, cb = 0;
-            int cn = 0;
+            int cn = 0, satN = 0;
             for (int dy = -Math.round(R); dy <= Math.round(R); dy++) {
                 for (int dx = -Math.round(R); dx <= Math.round(R); dx++) {
                     float rr = (float) Math.hypot(dx, dy);
@@ -246,13 +286,17 @@ public final class PoolVision {
                     if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
                     int k = yy * gw + xx;
                     if (rr <= R * 0.9f) { tot++; if (m[k]) in++; }
+                    if (rr <= R * 0.4f) { ctot++; if (m[k]) cin++; }
                     if (rr <= R * 0.7f) {
                         int p = g[k];
                         cr += (p >> 16) & 255; cg += (p >> 8) & 255; cb += p & 255; cn++;
+                        float[] hv = hsv(p);
+                        if (hv[1] > 0.35f && hv[2] > 0.25f) satN++;
                     }
                 }
             }
-            if (tot == 0 || in < tot * 0.8f || cn == 0) continue;
+            if (tot == 0 || in < tot * 0.9f || cn == 0) continue;   // ลูกจริงทึบเต็มวง
+            if (ctot > 0 && cin < ctot * 0.75f) continue;            // กลางวงเป็นผ้า = วงเล็งกลวงของเกม ไม่ใช่ลูก
             // วงรอบนอก (1.2R–1.5R) ต้องเป็นผ้าเป็นส่วนใหญ่: ตัดแถบยาว (ขอบราง, ไม้คิว) และก้อนเอฟเฟกต์
             int ro = 0, rt = 0;
             for (int dy = -Math.round(R * 1.5f); dy <= Math.round(R * 1.5f); dy++) {
@@ -275,6 +319,7 @@ public final class PoolVision {
             b.y = t + c[2] * st;
             b.d = 2 * R * st;
             b.rgb = (int) (cr / cn) << 16 | (int) (cg / cn) << 8 | (int) (cb / cn);
+            b.satFrac = satN / (float) cn;
             b.name = colorName(b.rgb);
             out.add(b);
         }
@@ -285,6 +330,40 @@ public final class PoolVision {
 
     /** สีที่แอพใช้วาดเส้นเอง (ต้องไม่เอาไปนับเป็นเส้นของเกม/เป็นลูก) */
     public static final int OUR_CUE = 0x00FFFF, OUR_OBJ = 0xFF00FF;
+
+    public static float lastAimScore;
+
+    /**
+     * เลือกลูกขาวจริง: ไม้คิวและเส้นเล็งของเกมยื่นออกจากลูกขาวเสมอ
+     * ลองกับลูกสีจางทุกลูก แล้วเลือกลูกที่มีเส้นยื่นออกชัดที่สุด (ลูกลายที่ด้านขาวหันขึ้นจะไม่มีเส้น)
+     */
+    public static Ball pickCue(BoardReader.Pixels px, List<Ball> balls, float l, float t, float w, float h, float[] dirOut) {
+        Ball best = null;
+        float bestScore = 0;
+        for (Ball b : balls) b.cue = false;
+        for (Ball b : balls) {
+            float[] hv = hsv(b.rgb);
+            if (hv[2] < 0.55f || hv[1] > 0.35f || b.satFrac > 0.4f) continue;
+            float[] d = aim(px, b, balls, l, t, w, h);
+            if (d == null) continue;
+            float sc = lastAimScore * (1 - 2 * hv[1]) * (1 - b.satFrac);   // เส้นยื่นชัด × ขาวจริง
+            if (sc > bestScore) {
+                bestScore = sc;
+                best = b;
+                if (dirOut != null) { dirOut[0] = d[0]; dirOut[1] = d[1]; }
+            }
+        }
+        if (best != null) {
+            best.cue = true;
+            best.name = "ขาว";
+            // ลูกจริงซ้อนลูกขาวไม่ได้: สิ่งที่ซ้อนอยู่คือวงเล็ง/ไม้คิวของเกม ตัดทิ้ง
+            for (java.util.Iterator<Ball> it = balls.iterator(); it.hasNext(); ) {
+                Ball b = it.next();
+                if (b != best && Math.hypot(b.x - best.x, b.y - best.y) < best.d * 1.1f) it.remove();
+            }
+        }
+        return best;
+    }
 
     public static boolean ours(int p) {
         return cd(p, OUR_CUE) < 90 || cd(p, OUR_OBJ) < 90;
@@ -361,6 +440,7 @@ public final class PoolVision {
             ang = (float) Math.atan2(fy, fx);
         }
         a = ang + (bestGS > 0.35f ? 0 : (float) Math.PI);
+        lastAimScore = Math.max(bestS, bestGS);
         return new float[]{(float) Math.cos(a), (float) Math.sin(a)};
     }
 

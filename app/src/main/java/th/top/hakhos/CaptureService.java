@@ -262,29 +262,23 @@ public class CaptureService extends Service {
             // ตำแหน่งลูกอ่านทุก 3 เฟรม (ลูกนิ่งตอนเล็ง) ส่วนทิศเล็งอ่านทุกเฟรม
             if (poolBalls == null || ++poolFrame % 3 == 0) poolBalls = PoolVision.balls(P, pl, pt, pw, ph, ign);
             List<PoolVision.Ball> balls = poolBalls;
-            PoolVision.Ball cue = null;
-            for (PoolVision.Ball b : balls) if (b.cue) cue = b;
-            // อ่านลูกขาวไม่เห็นชั่วคราว (เช่นโดนเส้นเล็งของเกมทับ): ใช้ตำแหน่งล่าสุดไม่เกิน 2 วินาที
+            // ลูกขาว = ลูกสีจางที่มีไม้คิว/เส้นเล็งของเกมยื่นออกมา (ตอนเล็งเท่านั้น)
+            float[] dir = new float[2];
+            PoolVision.Ball cue = PoolVision.pickCue(P, balls, pl, pt, pw, ph, dir);
             long now = System.currentTimeMillis();
             if (cue != null) { lastCue = cue; lastCueAt = now; }
-            else if (lastCue != null && now - lastCueAt < 2000) {
-                boolean taken = false;
-                for (PoolVision.Ball b : balls) if (Math.hypot(b.x - lastCue.x, b.y - lastCue.y) < b.d * 0.6f) { taken = true; b.cue = true; cue = b; }
-                if (!taken) { balls = new java.util.ArrayList<>(balls); balls.add(lastCue); cue = lastCue; }
-            }
             final PoolVision.Ball cueF = cue;
             final List<PoolVision.Ball> ballsF = balls;
             if (sp.getInt("poolStyle", 0) == 1) {
+                if (cue == null) {   // แบบแนะนำช็อต: ไม่ได้เล็งอยู่ ใช้ลูกสีจางที่สุด
+                    for (PoolVision.Ball b : balls) if (lastCue != null && Math.hypot(b.x - lastCue.x, b.y - lastCue.y) < b.d * 0.6f) { b.cue = true; cue = b; }
+                }
                 poolSuggest(balls, cue);
                 return;
             }
             if (cue == null) {
-                ui.post(() -> overlay.setTrace(pl, pt, pw, ph, null, null, "ไม่เห็นลูกขาว (อ่านได้ " + ballsF.size() + " ลูก) · เช็กกรอบโต๊ะ"));
-                return;
-            }
-            float[] dir = PoolVision.aim(P, cue, balls, pl, pt, pw, ph);
-            if (dir == null) {
-                ui.post(() -> overlay.setTrace(pl, pt, pw, ph, null, cueF, "ลากไม้คิวเพื่อเล็ง"));
+                ui.post(() -> overlay.setTrace(pl, pt, pw, ph, null, null,
+                        "ลากไม้คิวเพื่อเล็ง (อ่านได้ " + ballsF.size() + " ลูก)"));
                 return;
             }
             PoolVision.Trace tr = PoolVision.trace(cue, dir, balls, pl, pt, pw, ph);
