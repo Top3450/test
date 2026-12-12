@@ -26,6 +26,8 @@ public final class PoolVision {
 
     public static final String[] POCKETS = {"มุมซ้ายบน", "กลางบน", "มุมขวาบน", "มุมซ้ายล่าง", "กลางล่าง", "มุมขวาล่าง"};
 
+    public static boolean DEBUG = false;
+
     private PoolVision() {
     }
 
@@ -83,7 +85,7 @@ public final class PoolVision {
         if (hist[best] == 0) return null;
         int cloth = (((best >> 8) & 15) * 16 + 8) << 16 | (((best >> 4) & 15) * 16 + 8) << 8 | ((best & 15) * 16 + 8);
         boolean[] m = new boolean[gw * gh];
-        for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) m[y * gw + x] = cd(px[(y * st) * w + x * st], cloth) < 70;
+        for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) m[y * gw + x] = cd(px[(y * st) * w + x * st], cloth) < 45; // แคบ: แยกผ้าออกจากราง
         // ก้อนใหญ่สุด
         int[] lab = new int[gw * gh];
         int[] stack = new int[gw * gh];
@@ -113,103 +115,168 @@ public final class PoolVision {
     /* ---------------- หาลูก ---------------- */
 
     public static List<Ball> balls(BoardReader.Pixels px, float l, float t, float w, float h) {
+        return balls(px, l, t, w, h, null);
+    }
+
+    /** ignore = {x, y, w, h} บริเวณที่ไม่ต้องอ่าน (ปุ่มลอยของแอพเอง) */
+    public static List<Ball> balls(BoardReader.Pixels px, float l, float t, float w, float h, float[] ignore) {
         float shortSide = Math.min(w, h);
         int st = Math.max(1, Math.round(shortSide / 180f));
         int gw = Math.max(1, Math.round(w / st)), gh = Math.max(1, Math.round(h / st));
-        int[] g = new int[gw * gh];
+        int n = gw * gh;
+        int[] g = new int[n];
         for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) g[y * gw + x] = px.rgb(Math.round(l + x * st), Math.round(t + y * st));
-        // สีผ้า = มัธยฐาน
-        int[] rs = new int[g.length], gs = new int[g.length], bs = new int[g.length];
-        for (int i = 0; i < g.length; i++) { rs[i] = (g[i] >> 16) & 255; gs[i] = (g[i] >> 8) & 255; bs[i] = g[i] & 255; }
-        Arrays.sort(rs); Arrays.sort(gs); Arrays.sort(bs);
-        int cloth = rs[g.length / 2] << 16 | gs[g.length / 2] << 8 | bs[g.length / 2];
-        boolean[] m = new boolean[g.length];
-        int edge = Math.max(1, Math.round(gh * 0.015f));
-        for (int y = edge; y < gh - edge; y++) for (int x = edge; x < gw - edge; x++) m[y * gw + x] = cd(g[y * gw + x], cloth) > 75;
-        int[] lab = new int[g.length], stack = new int[g.length];
-        List<int[]> comps = new ArrayList<>();   // {n, x0,y0,x1,y1, sx, sy}
-        List<long[]> colAcc = new ArrayList<>();
-        int id = 0;
-        for (int i = 0; i < g.length; i++) {
-            if (!m[i] || lab[i] != 0) continue;
-            id++;
-            int sp = 0, n = 0, x0 = gw, y0 = gh, x1 = 0, y1 = 0;
-            long sx = 0, sy = 0, cr = 0, cg = 0, cb = 0;
-            stack[sp++] = i;
-            lab[i] = id;
-            while (sp > 0) {
-                int k = stack[--sp], x = k % gw, y = k / gw;
-                n++; sx += x; sy += y;
-                cr += (g[k] >> 16) & 255; cg += (g[k] >> 8) & 255; cb += g[k] & 255;
-                x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-                if (x > 0 && m[k - 1] && lab[k - 1] == 0) { lab[k - 1] = id; stack[sp++] = k - 1; }
-                if (x < gw - 1 && m[k + 1] && lab[k + 1] == 0) { lab[k + 1] = id; stack[sp++] = k + 1; }
-                if (y > 0 && m[k - gw] && lab[k - gw] == 0) { lab[k - gw] = id; stack[sp++] = k - gw; }
-                if (y < gh - 1 && m[k + gw] && lab[k + gw] == 0) { lab[k + gw] = id; stack[sp++] = k + gw; }
-            }
-            comps.add(new int[]{n, x0, y0, x1, y1, (int) (sx / n), (int) (sy / n)});
-            colAcc.add(new long[]{cr / n, cg / n, cb / n});
-        }
-        // ขนาดลูก: มัธยฐานของก้อนที่กลมและขนาดสมเหตุสมผล
-        float minD = shortSide / 45f / st, maxD = shortSide / 12f / st;
-        List<Float> ds = new ArrayList<>();
-        for (int[] c : comps) {
-            int bw = c[3] - c[1] + 1, bh = c[4] - c[2] + 1;
-            float d = (float) Math.sqrt(4 * c[0] / Math.PI);
-            float asp = bw / (float) bh, fill = c[0] / (float) (bw * bh);
-            if (d >= minD && d <= maxD && asp > 0.6f && asp < 1.6f && fill > 0.55f) ds.add(d);
-        }
-        float D;
-        if (ds.isEmpty()) D = shortSide / 28f / st;
-        else { java.util.Collections.sort(ds); D = ds.get(ds.size() / 2); }
-        List<Ball> out = new ArrayList<>();
-        for (int ci = 0; ci < comps.size(); ci++) {
-            int[] c = comps.get(ci);
-            long[] cc = colAcc.get(ci);
-            int bw = c[3] - c[1] + 1, bh = c[4] - c[2] + 1;
-            float area1 = (float) (Math.PI * D * D / 4);
-            float fill = c[0] / (float) (bw * bh), asp = bw / (float) bh;
-            int rgb = (int) cc[0] << 16 | (int) cc[1] << 8 | (int) cc[2];
-            if (c[0] < area1 * 0.45f) continue;                         // เส้น, จุดเล็ก
-            if (c[0] <= area1 * 1.6f) {
-                if (asp < 0.55f || asp > 1.8f || fill < 0.5f) continue;   // ไม่กลม (ไม้คิว, เส้นเล็ง)
-                Ball b = new Ball();
-                b.x = l + (c[1] + c[3]) / 2f * st;
-                b.y = t + (c[2] + c[4]) / 2f * st;
-                b.d = D * st;
-                b.rgb = rgb;
-                b.name = colorName(rgb);
-                out.add(b);
-            } else if (fill > 0.35f) {
-                // ลูกติดกันเป็นกลุ่ม (เช่นกองแดงตอนเปิด): วางลูกประมาณบนตาข่ายหกเหลี่ยม
-                for (float yy = c[2] + D / 2f; yy <= c[4]; yy += D * 0.87f) {
-                    for (float xx = c[1] + D / 2f; xx <= c[3]; xx += D) {
-                        int k = Math.round(yy) * gw + Math.round(xx);
-                        if (k < 0 || k >= lab.length || lab[k] != ci + 1) continue;
-                        Ball b = new Ball();
-                        b.x = l + xx * st;
-                        b.y = t + yy * st;
-                        b.d = D * st;
-                        b.rgb = g[k];
-                        b.name = colorName(rgb);
-                        b.cluster = true;
-                        out.add(b);
-                    }
+        // สีผ้าเฉพาะที่ (ผ้าหลายเกมไล่สีสว่างตรงกลาง มืดที่ขอบ): มัธยฐานของแต่ละบล็อก
+        int bx = 12, by = Math.max(4, Math.round(12f * gh / gw));
+        int[] bg = new int[bx * by];
+        for (int j = 0; j < by; j++) {
+            for (int i = 0; i < bx; i++) {
+                int x0 = i * gw / bx, x1 = (i + 1) * gw / bx, y0 = j * gh / by, y1 = (j + 1) * gh / by;
+                int cnt = Math.max(1, (x1 - x0) * (y1 - y0));
+                int[] r = new int[cnt], gg = new int[cnt], bb = new int[cnt];
+                int k = 0;
+                for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+                    int p = g[y * gw + x];
+                    r[k] = (p >> 16) & 255; gg[k] = (p >> 8) & 255; bb[k] = p & 255; k++;
                 }
+                if (k == 0) continue;
+                Arrays.sort(r, 0, k); Arrays.sort(gg, 0, k); Arrays.sort(bb, 0, k);
+                bg[j * bx + i] = r[k / 2] << 16 | gg[k / 2] << 8 | bb[k / 2];
             }
         }
-        // ลูกขาว = ลูกเดี่ยวที่สว่างและสีจางที่สุด
+        boolean[] m = new boolean[n];
+        int edge = Math.max(1, Math.round(gh * 0.012f));
+        for (int y = edge; y < gh - edge; y++) {
+            for (int x = edge; x < gw - edge; x++) {
+                int bi = Math.min(by - 1, y * by / gh) * bx + Math.min(bx - 1, x * bx / gw);
+                m[y * gw + x] = cd(g[y * gw + x], bg[bi]) > 38;
+            }
+        }
+        // ระยะถึงขอบก้อน (chamfer): กลางลูกมีค่าสูงสุด ≈ รัศมี, เส้นบางๆ (เส้นเล็ง/ไม้คิว) มีค่าต่ำ
+        int[] dt = new int[n];
+        final int INF = 1 << 20;
+        for (int i = 0; i < n; i++) dt[i] = m[i] ? INF : 0;
+        for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
+            int i = y * gw + x;
+            if (dt[i] == 0) continue;
+            int v = dt[i];
+            if (x > 0) v = Math.min(v, dt[i - 1] + 3);
+            if (y > 0) {
+                v = Math.min(v, dt[i - gw] + 3);
+                if (x > 0) v = Math.min(v, dt[i - gw - 1] + 4);
+                if (x < gw - 1) v = Math.min(v, dt[i - gw + 1] + 4);
+            }
+            if (x == 0 || y == 0 || x == gw - 1 || y == gh - 1) v = Math.min(v, 3);
+            dt[i] = v;
+        }
+        for (int y = gh - 1; y >= 0; y--) for (int x = gw - 1; x >= 0; x--) {
+            int i = y * gw + x;
+            if (dt[i] == 0) continue;
+            int v = dt[i];
+            if (x < gw - 1) v = Math.min(v, dt[i + 1] + 3);
+            if (y < gh - 1) {
+                v = Math.min(v, dt[i + gw] + 3);
+                if (x < gw - 1) v = Math.min(v, dt[i + gw + 1] + 4);
+                if (x > 0) v = Math.min(v, dt[i + gw - 1] + 4);
+            }
+            dt[i] = v;
+        }
+        // ขนาดลูก: มัธยฐานของยอด DT
+        List<Integer> peaks = new ArrayList<>();
+        for (int y = 1; y < gh - 1; y++) for (int x = 1; x < gw - 1; x++) {
+            int i = y * gw + x, v = dt[i];
+            if (v < 9) continue;   // < 3 จุด
+            if (v >= dt[i - 1] && v >= dt[i + 1] && v >= dt[i - gw] && v >= dt[i + gw] && v > dt[i - gw - 1] && v > dt[i + gw + 1]) peaks.add(v);
+        }
+        // ขนาดลูก: ลองหลายค่าจากยอด DT แล้วเลือกค่าที่ได้ลูกกลมมากที่สุด (ทนต่อตัวหนังสือ/เอฟเฟกต์บนโต๊ะ)
+        List<Ball> out = new ArrayList<>();
+        if (peaks.isEmpty()) return out;
+        java.util.Collections.sort(peaks);
+        float minR = shortSide / 90f / st;
+        float lastR = -1, bestScore = 0;
+        float maxR = Math.min(shortSide / 10f / st, peaks.get(peaks.size() - 1) / 3f);
+        List<List<Ball>> runs = new ArrayList<>();
+        for (float R = minR; R <= maxR + 0.01f; R *= 1.12f) runs.add(centersFor(R, dt, m, g, gw, gh, l, t, st, ignore));
+        // ไล่จากขนาดใหญ่ลงเล็ก: จำนวนลูกจะคงที่ช่วงขนาดลูกจริง แล้วกระโดดขึ้นเมื่อเริ่มนับจุดรบกวน → เอาก่อนกระโดด
+        int prev = -1;
+        for (int i = runs.size() - 1; i >= 0; i--) {
+            int c = runs.get(i).size();
+            if (DEBUG) System.out.println("run " + i + " n=" + c);
+            if (prev >= 2 && c > prev * 1.4f + 1) break;
+            if (c >= Math.max(1, prev)) out = runs.get(i);
+            if (c >= 2) prev = Math.max(prev, c);
+        }
+        // ลูกขาว = สว่างและสีจางที่สุด (ลูกลายครึ่งขาวจะจางน้อยกว่าลูกขาวล้วน)
         Ball cue = null;
         float bestW = -1;
         for (Ball b : out) {
-            if (b.cluster) continue;
             float[] hv = hsv(b.rgb);
-            float wscore = hv[2] - hv[1];
-            if (wscore > bestW) { bestW = wscore; cue = b; }
+            float ws = hv[2] - 1.5f * hv[1];
+            if (ws > bestW) { bestW = ws; cue = b; }
         }
         if (cue != null && bestW > 0.45f) {
             cue.cue = true;
             cue.name = "ขาว";
+        }
+        return out;
+    }
+
+    private static List<Ball> centersFor(float R, int[] dt, boolean[] m, int[] g, int gw, int gh, float l, float t, int st, float[] ignore) {
+        List<Ball> out = new ArrayList<>();
+        // จุดศูนย์กลางลูก: DT สูง (≥0.66R) แต่ไม่เกินลูกจริงมาก (ตัดก้อนใหญ่อย่างเอฟเฟกต์) + ไม่ซ้อนกัน
+        List<int[]> cand = new ArrayList<>();
+        for (int y = 1; y < gh - 1; y++) for (int x = 1; x < gw - 1; x++) {
+            int v = dt[y * gw + x];
+            if (v >= 3 * R * 0.66f && v <= 3 * R * 1.6f) cand.add(new int[]{v, x, y});
+        }
+        cand.sort((p, q) -> q[0] - p[0]);
+        List<float[]> acc = new ArrayList<>();
+        for (int[] c : cand) {
+            boolean near = false;
+            for (float[] a2 : acc) if (Math.hypot(a2[0] - c[1], a2[1] - c[2]) < R * 1.6f) { near = true; break; }
+            if (near) continue;
+            // ต้องกลม: ในรัศมี 0.9R เป็นเนื้อลูกเกือบทั้งหมด
+            int in = 0, tot = 0;
+            long cr = 0, cg = 0, cb = 0;
+            int cn = 0;
+            for (int dy = -Math.round(R); dy <= Math.round(R); dy++) {
+                for (int dx = -Math.round(R); dx <= Math.round(R); dx++) {
+                    float rr = (float) Math.hypot(dx, dy);
+                    int xx = c[1] + dx, yy = c[2] + dy;
+                    if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
+                    int k = yy * gw + xx;
+                    if (rr <= R * 0.9f) { tot++; if (m[k]) in++; }
+                    if (rr <= R * 0.7f) {
+                        int p = g[k];
+                        cr += (p >> 16) & 255; cg += (p >> 8) & 255; cb += p & 255; cn++;
+                    }
+                }
+            }
+            if (tot == 0 || in < tot * 0.8f || cn == 0) continue;
+            // วงรอบนอก (1.2R–1.5R) ต้องเป็นผ้าเป็นส่วนใหญ่: ตัดแถบยาว (ขอบราง, ไม้คิว) และก้อนเอฟเฟกต์
+            int ro = 0, rt = 0;
+            for (int dy = -Math.round(R * 1.5f); dy <= Math.round(R * 1.5f); dy++) {
+                for (int dx = -Math.round(R * 1.5f); dx <= Math.round(R * 1.5f); dx++) {
+                    float rr = (float) Math.hypot(dx, dy);
+                    if (rr < R * 1.2f || rr > R * 1.5f) continue;
+                    int xx = c[1] + dx, yy = c[2] + dy;
+                    if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
+                    rt++;
+                    if (m[yy * gw + xx]) ro++;
+                }
+            }
+            if (rt > 0 && ro > rt * 0.55f) continue;
+            float wx = l + c[1] * st, wy = t + c[2] * st;
+            if (ignore != null && wx > ignore[0] - R * st && wx < ignore[0] + ignore[2] + R * st
+                    && wy > ignore[1] - R * st && wy < ignore[1] + ignore[3] + R * st) continue;
+            acc.add(new float[]{c[1], c[2]});
+            Ball b = new Ball();
+            b.x = l + c[1] * st;
+            b.y = t + c[2] * st;
+            b.d = 2 * R * st;
+            b.rgb = (int) (cr / cn) << 16 | (int) (cg / cn) << 8 | (int) (cb / cn);
+            b.name = colorName(b.rgb);
+            out.add(b);
         }
         return out;
     }

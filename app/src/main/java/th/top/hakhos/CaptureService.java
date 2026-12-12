@@ -253,7 +253,8 @@ public class CaptureService extends Service {
                 if (y >= h) y = h - 1;
                 int o = y * rs + x * ps;
                 return ((buf.get(o) & 255) << 16) | ((buf.get(o + 1) & 255) << 8) | (buf.get(o + 2) & 255);
-            }, pl, pt, pw, ph);
+            }, pl, pt, pw, ph, bubbleLp == null ? null
+                    : new float[]{bubbleLp.x, bubbleLp.y, bubbleLp.width, bubbleLp.height});   // ไม่นับปุ่มลอยของแอพเองเป็นลูก
         } finally {
             img.close();
         }
