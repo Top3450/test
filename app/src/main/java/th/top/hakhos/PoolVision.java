@@ -1176,7 +1176,9 @@ public final class PoolVision {
             float dl = A.gx - (l + R), dr = (l + w - R) - A.gx, dt = A.gy - (t + R), db = (t + h - R) - A.gy;
             float m = Math.min(Math.min(dl, dr), Math.min(dt, db));
             if (m > R * 0.8f) return tr;   // ไม่รู้ว่าชนอะไร: แสดงแค่ถึงวง
-            if (A.ring && Math.abs(m) < R * 0.6f) {     // เรียนตำแหน่งรางจริงจากวงเล็งของเกม
+            boolean nearPocket = false;
+            for (float[] pp : pockets(l, t, w, h)) if (Math.hypot(A.gx - pp[0], A.gy - pp[1]) < R * 3.5f) nearPocket = true;
+            if (A.ring && !nearPocket && m > -R * 0.3f && m < R * 0.5f) {     // เรียนตำแหน่งรางจริงจากวงเล็งของเกม (ไม่เอาแถวปากหลุม)
                 if (m == dl) wMinX = learn(wMinX, A.gx);
                 else if (m == dr) wMaxX = learn(wMaxX, A.gx);
                 else if (m == dt) wMinY = learn(wMinY, A.gy);

@@ -127,21 +127,6 @@ public class OverlayView extends View {
             java.util.List<float[]> cp = trace.cuePath;
             if (cp.size() > 2) poly(cv, cp.subList(1, cp.size()), 0xFF80FF00, trace.hit != null ? R * 2.6f : R * 0.2f);
             poly(cv, trace.objPath, 0xFFFF00FF, R * 2.6f);
-            // ลูกที่ถูกชนต่อ: เส้นชมพูเส้นบาง เริ่มนอกตัวลูก
-            for (int ci = 0; ci < trace.chain.size(); ci++) {
-                line.setPathEffect(new android.graphics.DashPathEffect(new float[]{10f * dp, 6f * dp}, 0));
-                poly(cv, trace.chain.get(ci), 0xFFFF00FF, R * 1.3f);
-                line.setPathEffect(null);
-                if (trace.chainPockets.get(ci) >= 0) {
-                    java.util.List<float[]> cp2 = trace.chain.get(ci);
-                    float[] q = cp2.get(cp2.size() - 1);
-                    Paint rg = new Paint(Paint.ANTI_ALIAS_FLAG);
-                    rg.setStyle(Paint.Style.STROKE);
-                    rg.setStrokeWidth(3f * dp);
-                    rg.setColor(0xFFFF00FF);
-                    cv.drawCircle(q[0], q[1], R * 1.8f, rg);
-                }
-            }
             Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
             ring.setStyle(Paint.Style.STROKE);
             if (trace.objPocket >= 0 && !trace.objPath.isEmpty()) {
