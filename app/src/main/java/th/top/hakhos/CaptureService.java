@@ -275,7 +275,24 @@ public class CaptureService extends Service {
             List<PoolVision.Ball> balls = poolBalls;
             // ลูกขาว = ลูกสีจางที่มีไม้คิว/เส้นเล็งของเกมยื่นออกมา (ตอนเล็งเท่านั้น)
             float[] dir = new float[2];
-            PoolVision.Ball cue = PoolVision.pickCue(P, balls, pl, pt, pw, ph, dir);
+            PoolVision.Ball cue = null;
+            // ลูกขาวไม่ขยับระหว่างเล็ง: ถ้ายังอยู่ที่เดิม ใช้เลย (เร็วกว่าลองทุกลูก ทำให้เส้นตามไม้ทัน)
+            if (lastCue != null && System.currentTimeMillis() - lastCueAt < 1500) {
+                for (PoolVision.Ball b : balls) {
+                    if (Math.hypot(b.x - lastCue.x, b.y - lastCue.y) < b.d * 0.4f) {
+                        float[] d = PoolVision.aim(P, b, balls, pl, pt, pw, ph);
+                        if (d != null) {
+                            for (PoolVision.Ball o : balls) o.cue = false;
+                            b.cue = true;
+                            b.name = "ขาว";
+                            cue = b;
+                            dir = d;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (cue == null) cue = PoolVision.pickCue(P, balls, pl, pt, pw, ph, dir);
             long now = System.currentTimeMillis();
             if (cue != null) { lastCue = cue; lastCueAt = now; }
             final PoolVision.Ball cueF = cue;

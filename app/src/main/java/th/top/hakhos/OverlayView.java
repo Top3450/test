@@ -168,8 +168,14 @@ public class OverlayView extends View {
     }
 
     @Override
+    private final int[] loc = new int[2];
+
     protected void onDraw(Canvas cv) {
         super.onDraw(cv);
+        // พิกัดทั้งหมดเป็นพิกัดจอจริง (จากภาพที่จับ) แต่หน้าต่างลอยอาจไม่ได้เริ่มที่มุมจอ
+        // (รอยบาก/แถบสถานะ/หมุนจอกลับด้าน) จึงเลื่อนการวาดตามตำแหน่งจริงของหน้าต่าง
+        getLocationOnScreen(loc);
+        cv.translate(-loc[0], -loc[1]);
         if (poolMode) {
             drawPool(cv);
             drawBanner(cv);
