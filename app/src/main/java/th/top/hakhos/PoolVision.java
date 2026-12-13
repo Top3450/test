@@ -14,7 +14,8 @@ public final class PoolVision {
         public int rgb;
         public String name;         // ชื่อสี
         public boolean cue, cluster;
-        public float satFrac;       // สัดส่วนจุดที่มีสีสด (ลูกขาวแทบไม่มี ลูกลายมีแถบสี)
+        public float satFrac;
+        public float localR;        // รัศมีที่วัดได้ของลูกนี้ (แม่นเมื่อลูกอยู่เดี่ยว)       // สัดส่วนจุดที่มีสีสด (ลูกขาวแทบไม่มี ลูกลายมีแถบสี)
     }
 
     public static final class Shot {
@@ -237,6 +238,10 @@ public final class PoolVision {
         // หาลูกด้วยค่ากลาง (ทนขอบลูกที่จางๆ) แต่ใช้ขนาดจริงจากลูกเดี่ยว (ควอไทล์บน) ในการคำนวณการชน
         float Rdet = rs.get(rs.size() / 2) + 0.5f;
         float Rphys = rs.get(rs.size() * 3 / 4) + 0.5f;
+        if (knownR > 0) {   // รู้ขนาดจริงจากตอนเปิดเกมแล้ว: ใช้ค่านั้น ไม่ต้องเดา
+            Rphys = knownR / st;
+            Rdet = Rphys * 0.9f;
+        }
         out = centersFor(Rdet, dt, m, g, gw, gh, l, t, st, ignore);
         for (Ball b : out) b.d = 2 * Rphys * st;
         // ลูกขาว = สว่าง และแทบไม่มีจุดสีสด (ลูกลายมีแถบสีราว 30–50%)
@@ -330,6 +335,7 @@ public final class PoolVision {
             b.x = l + c[1] * st;
             b.y = t + c[2] * st;
             b.d = 2 * R * st;
+            b.localR = (dt[c[2] * gw + c[1]] / 3f + 0.5f) * st;
             b.rgb = (int) (cr / cn) << 16 | (int) (cg / cn) << 8 | (int) (cb / cn);
             b.satFrac = satN / (float) cn;
             b.name = colorName(b.rgb);
@@ -344,6 +350,9 @@ public final class PoolVision {
     public static final int OUR_CUE = 0x00FFFF, OUR_OBJ = 0xFF00FF;
 
     public static float lastAimScore;
+    /** เรียนจากตอนเปิดเกม (ลูกขาววางเดี่ยว ลูกที่เหลือกองรวมกัน): รัศมีลูกจริง (พิกเซล) และสีลูกขาว */
+    public static volatile float knownR = 0;
+    public static volatile int knownCue = -1;
     /** เส้นที่แอพวาดเองในเฟรมก่อน {x1,y1,x2,y2} — ไม่เอาไปนับเป็นลูกหรือเส้นของเกม */
     public static volatile List<float[]> ignoreSegs = new ArrayList<>();
 
@@ -375,6 +384,7 @@ public final class PoolVision {
             float[] d = aim(px, b, balls, l, t, w, h);
             if (d == null) continue;
             float sc = lastAimScore * (1 - 2 * hv[1]) * (1 - b.satFrac);   // เส้นยื่นชัด × ขาวจริง
+            if (knownCue >= 0) sc *= Math.max(0.2f, 1 - cd(b.rgb, knownCue) / 200f);  // สีตรงกับลูกขาวที่จำไว้
             if (sc > bestScore) {
                 bestScore = sc;
                 best = b;
@@ -579,6 +589,118 @@ public final class PoolVision {
             int[] pk3 = {-1};
             run(c[0], c[1], txv / tl, tyv / tl, cue, balls, l, t, w, h, L * 0.9f * tl, after, pk3);
             for (int i = 1; i < after.size(); i++) tr.cuePath.add(after.get(i));
+            if (pk3[0] >= 0) tr.cuePocket = pk3[0];
+        }
+        return tr;
+    }
+
+    /**
+     * จำจากตอนเปิดเกม: ลูกส่วนใหญ่กองรวมกัน มีลูกขาวลูกเดียวอยู่ห่าง
+     * คืนลูกขาว (และตั้ง knownR/knownCue) หรือ null ถ้าภาพไม่ใช่ตอนเปิดเกม
+     */
+    public static Ball learnFromBreak(List<Ball> balls) {
+        if (balls.size() < 8) return null;
+        Ball best = null;
+        int lonely = 0;
+        for (Ball b : balls) {
+            float nearest = Float.MAX_VALUE;
+            for (Ball o : balls) if (o != b) nearest = Math.min(nearest, (float) Math.hypot(o.x - b.x, o.y - b.y));
+            if (nearest > b.d * 3) {
+                lonely++;
+                float[] hv = hsv(b.rgb);
+                if (hv[2] > 0.55f && hv[1] < 0.35f) best = b;
+            }
+        }
+        if (best == null || lonely > 2) return null;
+        knownR = best.localR;
+        knownCue = best.rgb;
+        return best;
+    }
+
+    /**
+     * หาวงเล็งของเกม (วงกลมขาวกลวง ณ จุดที่ลูกขาวจะไปชน) ตามแนวเล็ง
+     * ใช้วงของเกมเองเป็นจุดชน = ตรงกับฟิสิกส์ของเกมแน่นอน แล้วเราแค่ "ต่อเส้น" ให้ยาวขึ้น
+     * คืน {cx, cy, r} หรือ null
+     */
+    public static float[] findGhost(BoardReader.Pixels px, Ball cue, float[] dir, float l, float t, float w, float h) {
+        float r0 = cue.d / 2f;
+        float best = 0, bx = 0, by = 0, br = 0;
+        float maxS = Math.max(w, h) * 1.2f;
+        for (float sDist = r0 * 1.5f; sDist < maxS; sDist += 2.5f) {
+            float cx = cue.x + dir[0] * sDist, cy = cue.y + dir[1] * sDist;
+            if (cx < l || cy < t || cx > l + w || cy > t + h) break;
+            for (float rr = r0 * 0.75f; rr <= r0 * 1.3f; rr += r0 * 0.08f) {
+                int wn = 0, n = 0;
+                for (int k = 0; k < 40; k++) {
+                    double a = k * Math.PI / 20;
+                    float x = cx + (float) Math.cos(a) * rr, y = cy + (float) Math.sin(a) * rr;
+                    if (nearOurs(x, y, 3)) continue;
+                    int p = px.rgb(Math.round(x), Math.round(y));
+                    float[] hv = hsv(p);
+                    n++;
+                    if (hv[2] > 0.72f && hv[1] < 0.3f) wn++;
+                }
+                if (n < 20) continue;
+                float f = wn / (float) n;
+                if (f > best) {
+                    // ข้างในวงต้องไม่ใช่ลูก (วงกลวง): จุดกลางเยื้องออกจากเส้นเล็งต้องเป็นผ้า/ไม่ขาว
+                    float ox = cx - dir[1] * rr * 0.5f, oy = cy + dir[0] * rr * 0.5f;
+                    float[] hin = hsv(px.rgb(Math.round(ox), Math.round(oy)));
+                    if (hin[2] > 0.72f && hin[1] < 0.3f) continue;
+                    best = f; bx = cx; by = cy; br = rr;
+                }
+            }
+        }
+        if (best < 0.55f) return null;
+        return new float[]{bx, by, br};
+    }
+
+    /** ต่อเส้นจากวงเล็งของเกม: ลูกเป้าวิ่งตามแนวเชื่อมศูนย์กลาง, ลูกขาวเบี่ยงตามแนวสัมผัส, เด้งราง */
+    public static Trace traceFromGhost(Ball cue, float[] g, List<Ball> balls, float l, float t, float w, float h) {
+        Trace tr = new Trace();
+        float r = g[2];
+        Ball cueR = new Ball();
+        cueR.x = cue.x; cueR.y = cue.y; cueR.d = 2 * r; cueR.cue = true; cueR.rgb = cue.rgb; cueR.name = cue.name;
+        tr.cuePath.add(new float[]{cue.x, cue.y});
+        tr.cuePath.add(new float[]{g[0], g[1]});
+        tr.gx = g[0];
+        tr.gy = g[1];
+        // ลูกเป้า = ลูกที่แตะวงพอดี (ห่างจากกลางวง ≈ 2r)
+        Ball obj = null;
+        float bestErr = r * 0.7f;
+        for (Ball b : balls) {
+            if (b == cue) continue;
+            float err = Math.abs((float) Math.hypot(b.x - g[0], b.y - g[1]) - 2 * r);
+            if (err < bestErr) { bestErr = err; obj = b; }
+        }
+        float L = Math.max(w, h);
+        float dx = g[0] - cue.x, dy = g[1] - cue.y, dl = (float) Math.hypot(dx, dy);
+        dx /= dl; dy /= dl;
+        if (obj == null) return tr;   // วงอยู่ที่ราง/ไม่มีลูก: แสดงแค่เส้นถึงวง
+        tr.hit = obj;
+        Ball objR = new Ball();
+        objR.x = obj.x; objR.y = obj.y; objR.d = 2 * r; objR.rgb = obj.rgb; objR.name = obj.name;
+        List<Ball> others = new ArrayList<>();
+        for (Ball b : balls) if (b != obj && b != cue) others.add(b);
+        float nx = obj.x - g[0], ny = obj.y - g[1], nl = (float) Math.hypot(nx, ny);
+        nx /= nl; ny /= nl;
+        List<Ball> objWorld = new ArrayList<>(others);
+        objWorld.add(objR);
+        int[] pk = {-1};
+        run(obj.x, obj.y, nx, ny, objR, objWorld, l, t, w, h, L * 2f, tr.objPath, pk);
+        tr.objPocket = pk[0];
+        float dot = dx * nx + dy * ny;
+        float txv = dx - dot * nx, tyv = dy - dot * ny, tl = (float) Math.hypot(txv, tyv);
+        if (tl > 0.08f) {
+            Ball cg = new Ball();
+            cg.x = g[0]; cg.y = g[1]; cg.d = 2 * r; cg.cue = true;
+            List<Ball> cueWorld = new ArrayList<>(others);
+            cueWorld.add(objR);
+            cueWorld.add(cg);
+            int[] pk3 = {-1};
+            List<float[]> ap = new ArrayList<>();
+            run(g[0], g[1], txv / tl, tyv / tl, cg, cueWorld, l, t, w, h, L * 0.9f * tl, ap, pk3);
+            for (int i = 1; i < ap.size(); i++) tr.cuePath.add(ap.get(i));
             if (pk3[0] >= 0) tr.cuePocket = pk3[0];
         }
         return tr;

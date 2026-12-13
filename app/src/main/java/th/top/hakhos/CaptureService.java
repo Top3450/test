@@ -200,6 +200,8 @@ public class CaptureService extends Service {
     private int poolMsg;
 
     private boolean loadPool() {
+        PoolVision.knownR = sp.getFloat(orient + "pool_r", 0f) * sw;
+        PoolVision.knownCue = sp.getInt("pool_cue", -1);
         poolCal = sp.contains(orient + "pool_w");
         if (poolCal) {
             pl = sp.getFloat(orient + "pool_l", 0f) * sw;
@@ -234,6 +236,7 @@ public class CaptureService extends Service {
 
     private List<PoolVision.Ball> poolBalls;
     private int poolFrame;
+    private volatile boolean poolLearnPending;
     private PoolVision.Ball lastCue;
     private long lastCueAt;
 
@@ -271,7 +274,21 @@ public class CaptureService extends Service {
             };
             float[] ign = bubbleLp == null ? null : new float[]{bubbleLp.x, bubbleLp.y, bubbleLp.width, bubbleLp.height};
             // ตำแหน่งลูกอ่านทุก 3 เฟรม (ลูกนิ่งตอนเล็ง) ส่วนทิศเล็งอ่านทุกเฟรม
-            if (poolBalls == null || ++poolFrame % 3 == 0) poolBalls = PoolVision.balls(P, pl, pt, pw, ph, ign);
+            if (poolBalls == null || ++poolFrame % 3 == 0) {
+                poolBalls = PoolVision.balls(P, pl, pt, pw, ph, ign);
+                // ตอนเปิดเกม (ลูกกองรวม + ลูกขาวเดี่ยว): จำขนาดลูกจริงและสีลูกขาว ใช้ทั้งเกม
+                if (poolLearnPending || PoolVision.knownR <= 0) {
+                    PoolVision.Ball c0 = PoolVision.learnFromBreak(poolBalls);
+                    if (c0 != null) {
+                        poolLearnPending = false;
+                        sp.edit().putFloat(orient + "pool_r", PoolVision.knownR / sw).putInt("pool_cue", PoolVision.knownCue).apply();
+                        lastCue = c0;
+                        lastCueAt = System.currentTimeMillis();
+                        post(null, "จำลูกขาวและขนาดลูกจากตอนเปิดเกมแล้ว");
+                        poolBalls = PoolVision.balls(P, pl, pt, pw, ph, ign);
+                    }
+                }
+            }
             List<PoolVision.Ball> balls = poolBalls;
             final List<PoolVision.Ball> seenCopy = new java.util.ArrayList<>(balls);
             ui.post(() -> overlay.setPoolSeen(seenCopy));
@@ -312,7 +329,20 @@ public class CaptureService extends Service {
                         "ลากไม้คิวเพื่อเล็ง (อ่านได้ " + ballsF.size() + " ลูก)"));
                 return;
             }
-            PoolVision.Trace tr = PoolVision.trace(cue, dir, balls, pl, pt, pw, ph);
+            // ใช้วงเล็งของเกมเป็นจุดชน (ตรงกับฟิสิกส์ของเกม) แล้วต่อเส้นให้ยาว; ไม่เจอวงค่อยคำนวณเอง
+            float[] ghost = PoolVision.findGhost(P, cue, dir, pl, pt, pw, ph);
+            PoolVision.Trace tr;
+            if (ghost != null) {
+                tr = PoolVision.traceFromGhost(cue, ghost, balls, pl, pt, pw, ph);
+                // วงเล็งของเกมมีขนาดเท่าลูกพอดี: จำไว้เป็นขนาดลูกจริง
+                float rNew = PoolVision.knownR <= 0 ? ghost[2] : PoolVision.knownR * 0.8f + ghost[2] * 0.2f;
+                if (Math.abs(rNew - PoolVision.knownR) > 0.5f) {
+                    PoolVision.knownR = rNew;
+                    sp.edit().putFloat(orient + "pool_r", rNew / sw).apply();
+                }
+            } else {
+                tr = PoolVision.trace(cue, dir, balls, pl, pt, pw, ph);
+            }
             // จำเส้นที่จะวาด เพื่อเฟรมถัดไปจะได้ไม่อ่านเส้นของเราเองเป็นของในเกม
             List<float[]> segs = new java.util.ArrayList<>();
             for (List<float[]> path : java.util.Arrays.asList(tr.cuePath, tr.objPath))
@@ -497,6 +527,7 @@ public class CaptureService extends Service {
                 autoBusy = false;
                 if (sp.getInt("mode", 0) == 3) {
                     calibrating = false;
+                    poolLearnPending = true;   // ถ้าตอนนี้เป็นตอนเปิดเกม จะจำลูกขาว+ขนาดลูกใหม่
                     if (res != null) {
                         savePool(res[0], res[1], res[2], res[3]);
                         post(null, "เจอโต๊ะแล้ว · ถ้าเส้นกรอบไม่ตรงขอบผ้า กดค้างปุ่มลอยเพื่อจัดเอง");
