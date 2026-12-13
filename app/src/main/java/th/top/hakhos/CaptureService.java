@@ -266,6 +266,39 @@ public class CaptureService extends Service {
     private int prN;
     private boolean physLoaded;
 
+    private int fitTick;
+    private float[] fitPrev;
+
+    /** หากรอบโต๊ะใหม่จากภาพ ถ้าได้ผลตรงกัน 2 ครั้งติดและต่างจากกรอบเดิม ก็ใช้กรอบใหม่ */
+    private void autoFit(BoardReader.Pixels P, int w, int h) {
+        float[] f;
+        try { f = PoolVision.findTable(P, w, h); } catch (RuntimeException e) { f = null; }
+        if (f == null || pw <= 0 || ph <= 0) { fitPrev = null; return; }
+        float ar = f[2] / f[3], ar0 = pw / ph;
+        boolean sane = Math.abs(ar / ar0 - 1) < 0.08f && Math.abs(f[2] / pw - 1) < 0.12f && Math.abs(f[3] / ph - 1) < 0.12f;
+        if (!sane) { fitPrev = null; return; }
+        float[] q = fitPrev;
+        fitPrev = f;
+        if (q == null) return;
+        for (int i = 0; i < 4; i++) if (Math.abs(f[i] - q[i]) > 2.5f) return;   // ยังไม่นิ่ง (มีของบัง/แอนิเมชัน)
+        float nl = (f[0] + q[0]) / 2, nt = (f[1] + q[1]) / 2, nw = (f[2] + q[2]) / 2, nh = (f[3] + q[3]) / 2;
+        float dl = nl - pl, dt = nt - pt, dr = (nl + nw) - (pl + pw), db = (nt + nh) - (pt + ph);
+        float mx = Math.max(Math.max(Math.abs(dl), Math.abs(dt)), Math.max(Math.abs(dr), Math.abs(db)));
+        if (mx < 1.2f) return;
+        boolean sameSize = Math.abs(nw - pw) < 2f && Math.abs(nh - ph) < 2f;
+        if (sameSize) PoolVision.shiftTable(dl, dt);
+        else {
+            PoolVision.resetWalls();
+            PoolVision.resetMouths();
+            mouthTry = 0;
+            if (Math.abs(nw / pw - 1) > 0.03f) PoolVision.knownR = 0f;   // ซูม: ขนาดลูกเปลี่ยน
+        }
+        savePool(nl, nt, nw, nh);
+        poolBalls = null;
+        lastAim = null;
+        if (mx >= 4f) post(null, "จัดกรอบโต๊ะให้ตรงแล้ว");
+    }
+
     private void loadPhys() {
         if (physLoaded) return;
         physLoaded = true;
@@ -335,6 +368,8 @@ public class CaptureService extends Service {
                     }
                 }
             }
+            // จัดกรอบโต๊ะให้ตรงอัตโนมัติ (~ทุก 1.4 วิ): เกมเลื่อนโต๊ะ/ซูม ก็ตามทัน
+            if (observing == null && ++fitTick % 15 == 0) autoFit(P, w, h);
             List<PoolVision.Ball> balls = poolBalls;
             loadPhys();
             if (PoolVision.gaps == null && PoolVision.knownR > 0 && mouthTry++ % 20 == 0)

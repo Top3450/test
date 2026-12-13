@@ -72,13 +72,18 @@ public final class PoolVision {
 
     /** คืน {left, top, width, height} ของพื้นผ้า หรือ null */
     public static float[] findTable(int[] px, int w, int h) {
+        return findTable((x, y) -> px[clampI(y, h) * w + clampI(x, w)], w, h);
+    }
+
+    /** หากรอบผ้า (เส้นจมูกยางทั้ง 4 ด้าน) จากภาพทั้งจอ */
+    public static float[] findTable(BoardReader.Pixels px, int w, int h) {
         int st = Math.max(2, Math.min(w, h) / 200);
         int gw = w / st, gh = h / st;
         // สีผ้า = สีสดที่พบบ่อยสุดบริเวณกลางจอ (โต๊ะอยู่กลางจอเสมอ; ขอบจอมักเป็นพื้นไม้/ฉาก)
         int[] hist = new int[36];
         for (int y = gh * 3 / 10; y < gh * 7 / 10; y++) {
             for (int x = gw * 3 / 10; x < gw * 7 / 10; x++) {
-                float[] hv = hsv(px[(y * st) * w + x * st]);
+                float[] hv = hsv(px.rgb(x * st, y * st));
                 if (hv[1] < 0.35f || hv[2] < 0.25f) continue;
                 hist[Math.min(35, (int) (hv[0] / 10))]++;
             }
@@ -89,7 +94,7 @@ public final class PoolVision {
         // ละเอียดขึ้น: ค่ากลางของ hue ในช่องที่ชนะ ±1 ช่อง
         float hsum = 0; int hn = 0;
         for (int y = gh * 3 / 10; y < gh * 7 / 10; y++) for (int x = gw * 3 / 10; x < gw * 7 / 10; x++) {
-            float[] hv = hsv(px[(y * st) * w + x * st]);
+            float[] hv = hsv(px.rgb(x * st, y * st));
             if (hv[1] < 0.35f || hv[2] < 0.25f) continue;
             float d = hv[0] - (best * 10 + 5);
             if (d > 180) d -= 360; if (d < -180) d += 360;
@@ -98,7 +103,7 @@ public final class PoolVision {
         float hue = best * 10 + 5 + (hn > 0 ? hsum / hn : 0);
         boolean[] m = new boolean[gw * gh];
         for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
-            float[] hv = hsv(px[(y * st) * w + x * st]);
+            float[] hv = hsv(px.rgb(x * st, y * st));
             float d = Math.abs(hv[0] - hue);
             if (d > 180) d = 360 - d;
             m[y * gw + x] = d < 16 && hv[1] > 0.35f && hv[2] > 0.3f;   // ผ้าทั้งผืน (ไล่สีได้) + ยางขอบสีเดียวกัน
@@ -138,32 +143,51 @@ public final class PoolVision {
         return new float[]{L, T, R - L, B - T};
     }
 
-    /** side 0=ซ้าย 1=ขวา 2=บน 3=ล่าง: ตำแหน่งจมูกยาง (มัธยฐานหลายแนว) หรือ -1 */
-    private static float nose(int[] px, int w, int h, float L, float T, float R, float B, int side) {
+    /**
+     * side 0=ซ้าย 1=ขวา 2=บน 3=ล่าง: ตำแหน่งจมูกยาง หรือ -1
+     * เดินจากขอบนอกเข้าใน หา "สว่าง→มืด" ที่ชันที่สุดอันในสุดของแถบขอบ ละเอียดระดับเศษพิกเซล แล้วเอามัธยฐาน 12 แนว (เว้นหลุม)
+     */
+    private static float nose(BoardReader.Pixels px, int w, int h, float L, float T, float R, float B, int side) {
         boolean horiz = side < 2;
         float span = horiz ? R - L : B - T;
         int band = Math.round(span * 0.12f);
-        float[] f = {0.2f, 0.3f, 0.4f, 0.6f, 0.7f, 0.8f};
+        float[] f = {0.12f, 0.18f, 0.25f, 0.31f, 0.37f, 0.43f, 0.57f, 0.63f, 0.69f, 0.75f, 0.82f, 0.88f};
         float[] found = new float[f.length];
         int n = 0;
+        int[] v = new int[band + 8];
         for (float fr : f) {
             int fixed = Math.round(horiz ? T + (B - T) * fr : L + (R - L) * fr);
             int start = Math.round(side == 0 ? L : side == 1 ? R - 1 : side == 2 ? T : B - 1);
             int step = (side == 0 || side == 2) ? 1 : -1;
+            for (int k = 0; k < band + 8; k++) {
+                int a = start + step * k;
+                int p = horiz ? px.rgb(clampI(a, w), clampI(fixed, h)) : px.rgb(clampI(fixed, w), clampI(a, h));
+                v[k] = Math.max((p >> 16) & 255, Math.max((p >> 8) & 255, p & 255));
+            }
             int inner = -1;
             for (int k = 0; k < band; k++) {
-                int a = start + step * k, b = a + step * 4;
-                int pa = horiz ? px[clampI(fixed, h) * w + clampI(a, w)] : px[clampI(a, h) * w + clampI(fixed, w)];
-                int pb = horiz ? px[clampI(fixed, h) * w + clampI(b, w)] : px[clampI(b, h) * w + clampI(fixed, w)];
-                int va = Math.max((pa >> 16) & 255, Math.max((pa >> 8) & 255, pa & 255));
-                int vb = Math.max((pb >> 16) & 255, Math.max((pb >> 8) & 255, pb & 255));
-                if (va - vb > Math.max(35, va / 4)) inner = a + step * 2;
+                int d = v[k] - v[k + 4];
+                if (d > Math.max(35, v[k] / 4)) inner = k;
             }
-            if (inner >= 0) found[n++] = inner;
+            if (inner < 0) continue;
+            // จุดชันสุดรอบๆ (ความต่างทีละ 1 พิกเซล) + พาราโบลาหาเศษพิกเซล
+            int bk = inner;
+            int bd = -999;
+            for (int k = Math.max(0, inner - 1); k <= inner + 5 && k + 1 < v.length; k++) {
+                int d = v[k] - v[k + 1];
+                if (d > bd) { bd = d; bk = k; }
+            }
+            float sub = 0.5f;
+            if (bk > 0 && bk + 2 < v.length) {
+                float dm = v[bk - 1] - v[bk], d0 = v[bk] - v[bk + 1], dp = v[bk + 1] - v[bk + 2];
+                float den = dm - 2 * d0 + dp;
+                if (Math.abs(den) > 1e-3f) sub = 0.5f + Math.max(-0.5f, Math.min(0.5f, 0.5f * (dm - dp) / den));
+            }
+            found[n++] = start + step * (bk + sub);
         }
-        if (n < 3) return -1;
+        if (n < 4) return -1;
         Arrays.sort(found, 0, n);
-        return found[n / 2];
+        return n % 2 == 1 ? found[n / 2] : (found[n / 2 - 1] + found[n / 2]) / 2;
     }
 
     private static int clampI(int v, int n) {
@@ -1242,6 +1266,24 @@ public final class PoolVision {
 
     public static void resetWalls() {
         wMinX = wMaxX = wMinY = wMaxY = Float.NaN;
+    }
+
+    /** โต๊ะเลื่อนบนจอ (ขนาดเท่าเดิม): เลื่อนรางที่เรียนไว้และปากหลุมตามไปด้วย */
+    public static void shiftTable(float dx, float dy) {
+        if (!Float.isNaN(wMinX)) wMinX += dx;
+        if (!Float.isNaN(wMaxX)) wMaxX += dx;
+        if (!Float.isNaN(wMinY)) wMinY += dy;
+        if (!Float.isNaN(wMaxY)) wMaxY += dy;
+        float[][] g = gaps;
+        if (g != null) {
+            float[][] n = new float[4][];
+            for (int side = 0; side < 4; side++) {
+                float d = side >= 2 ? dy : dx;
+                n[side] = g[side].clone();
+                for (int i = 0; i + 2 < n[side].length; i += 3) { n[side][i] += d; n[side][i + 1] += d; }
+            }
+            gaps = n;
+        }
     }
 
     private static float learn(float old, float v) {
