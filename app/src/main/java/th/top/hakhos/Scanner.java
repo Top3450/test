@@ -72,7 +72,22 @@ public final class Scanner {
                 }
                 if (n == 0) return null;
                 int br = median(rs, n), bgc = median(gs, n), bb = median(bs, n);
-                if (Math.abs(br - GR) + Math.abs(bgc - GG) + Math.abs(bb - GB) > 70) { br = GR; bgc = GG; bb = GB; }
+                if (Math.abs(br - GR) + Math.abs(bgc - GG) + Math.abs(bb - GB) > 70) {
+                    // มุมช่องไม่ใช่สีพื้นปกติ: อาจเป็นฝาฮอสบังมุม (กลางช่องมีลวดลายฝา) หรือแค่ช่องถูกไฮไลต์สี (กลางช่องเรียบ)
+                    float cx0 = x0 + 0.5f * s, cy0 = y0 + 0.5f * s, rr0 = 0.22f * s;
+                    double sum = 0, sum2 = 0;
+                    int nn = 0;
+                    for (float y = cy0 - rr0; y <= cy0 + rr0; y += step) {
+                        for (float x = cx0 - rr0; x <= cx0 + rr0; x += step) {
+                            int p = px.rgb(Math.round(x), Math.round(y));
+                            double lum = 0.299 * ((p >> 16) & 255) + 0.587 * ((p >> 8) & 255) + 0.114 * (p & 255);
+                            sum += lum; sum2 += lum * lum; nn++;
+                        }
+                    }
+                    double sd = nn > 1 ? Math.sqrt(Math.max(0, sum2 / nn - (sum / nn) * (sum / nn))) : 0;
+                    if (DEBUG != null) DEBUG[i] = -(float) sd;
+                    if (sd > 22) { br = GR; bgc = GG; bb = GB; }   // ฝา ≥28, ช่องไฮไลต์ที่เห็นลายไม้ ~17
+                }
                 /* กรอบเขียวรอบช่อง (แถบขอบนอก 10%) */
                 int gcount = 0, gtotal = 0;
                 for (float y = y0 + 0.01f * s; y < y0 + 0.99f * s; y += step) {
