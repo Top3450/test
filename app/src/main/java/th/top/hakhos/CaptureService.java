@@ -237,6 +237,17 @@ public class CaptureService extends Service {
     private List<PoolVision.Ball> poolBalls;
     private int poolFrame;
     private volatile boolean poolLearnPending;
+
+    // กดรี (แตะปุ่มลอย / จัดกรอบเอง) = ลืมขนาดลูก+ลูกขาวที่จำไว้ทั้งหมด แล้วเริ่มจำใหม่จากภาพปัจจุบัน
+    private void resetPoolMemory() {
+        PoolVision.knownR = 0f;
+        PoolVision.knownCue = -1;
+        lastCue = null;
+        lastCueAt = 0;
+        poolBalls = null;
+        poolLearnPending = true;
+        sp.edit().remove("p_pool_r").remove("l_pool_r").remove("pool_cue").apply();
+    }
     private PoolVision.Ball lastCue;
     private long lastCueAt;
 
@@ -528,10 +539,10 @@ public class CaptureService extends Service {
                 autoBusy = false;
                 if (sp.getInt("mode", 0) == 3) {
                     calibrating = false;
-                    poolLearnPending = true;   // ถ้าตอนนี้เป็นตอนเปิดเกม จะจำลูกขาว+ขนาดลูกใหม่
+                    resetPoolMemory();
                     if (res != null) {
                         savePool(res[0], res[1], res[2], res[3]);
-                        post(null, "เจอโต๊ะแล้ว · ถ้าเส้นกรอบไม่ตรงขอบผ้า กดค้างปุ่มลอยเพื่อจัดเอง");
+                        post(null, "ล้างความจำแล้ว · จำโต๊ะ ลูกขาว ขนาดลูกใหม่");
                     } else if (manualOnFail) {
                         startCalibration();
                     } else {
@@ -676,8 +687,9 @@ public class CaptureService extends Service {
                 } catch (Throwable ignored) {
                 }
                 calib = null;
+                resetPoolMemory();
                 savePool(nl, nt, nw, nh);
-                post(null, "บันทึกกรอบโต๊ะแล้ว");
+                post(null, "บันทึกกรอบแล้ว · ล้างความจำ เริ่มจำลูกใหม่");
                 calibrating = false;
             });
             wm.addView(calib, lp(true));
