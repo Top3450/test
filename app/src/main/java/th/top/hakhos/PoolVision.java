@@ -15,7 +15,9 @@ public final class PoolVision {
         public String name;         // ชื่อสี
         public boolean cue, cluster;
         public float satFrac;
-        public float localR;        // รัศมีที่วัดได้ของลูกนี้ (แม่นเมื่อลูกอยู่เดี่ยว)       // สัดส่วนจุดที่มีสีสด (ลูกขาวแทบไม่มี ลูกลายมีแถบสี)
+        public float localR;        // รัศมีที่วัดได้ของลูกนี้ (แม่นเมื่อลูกอยู่เดี่ยว)
+        public float whiteFrac;     // สัดส่วนข้างในที่เป็นสีขาว
+        public float score;
     }
 
     public static final class Shot {
@@ -72,23 +74,36 @@ public final class PoolVision {
     public static float[] findTable(int[] px, int w, int h) {
         int st = Math.max(2, Math.min(w, h) / 200);
         int gw = w / st, gh = h / st;
-        // สีผ้า = สีอิ่มตัวที่พบบ่อยสุด (ฮิสโตแกรมสีหยาบ)
-        int[] hist = new int[4096];
-        for (int y = 0; y < gh; y++) {
-            for (int x = 0; x < gw; x++) {
-                int p = px[(y * st) * w + x * st];
-                float[] hv = hsv(p);
-                if (hv[1] < 0.25f || hv[2] < 0.15f) continue;
-                hist[((p >> 20) & 15) << 8 | ((p >> 12) & 15) << 4 | ((p >> 4) & 15)]++;
+        // สีผ้า = สีสดที่พบบ่อยสุดบริเวณกลางจอ (โต๊ะอยู่กลางจอเสมอ; ขอบจอมักเป็นพื้นไม้/ฉาก)
+        int[] hist = new int[36];
+        for (int y = gh * 3 / 10; y < gh * 7 / 10; y++) {
+            for (int x = gw * 3 / 10; x < gw * 7 / 10; x++) {
+                float[] hv = hsv(px[(y * st) * w + x * st]);
+                if (hv[1] < 0.35f || hv[2] < 0.25f) continue;
+                hist[Math.min(35, (int) (hv[0] / 10))]++;
             }
         }
         int best = 0;
-        for (int i = 1; i < 4096; i++) if (hist[i] > hist[best]) best = i;
+        for (int i = 1; i < 36; i++) if (hist[i] > hist[best]) best = i;
         if (hist[best] == 0) return null;
-        int cloth = (((best >> 8) & 15) * 16 + 8) << 16 | (((best >> 4) & 15) * 16 + 8) << 8 | ((best & 15) * 16 + 8);
+        // ละเอียดขึ้น: ค่ากลางของ hue ในช่องที่ชนะ ±1 ช่อง
+        float hsum = 0; int hn = 0;
+        for (int y = gh * 3 / 10; y < gh * 7 / 10; y++) for (int x = gw * 3 / 10; x < gw * 7 / 10; x++) {
+            float[] hv = hsv(px[(y * st) * w + x * st]);
+            if (hv[1] < 0.35f || hv[2] < 0.25f) continue;
+            float d = hv[0] - (best * 10 + 5);
+            if (d > 180) d -= 360; if (d < -180) d += 360;
+            if (Math.abs(d) <= 15) { hsum += d; hn++; }
+        }
+        float hue = best * 10 + 5 + (hn > 0 ? hsum / hn : 0);
         boolean[] m = new boolean[gw * gh];
-        for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) m[y * gw + x] = cd(px[(y * st) * w + x * st], cloth) < 45; // แคบ: แยกผ้าออกจากราง
-        // ก้อนใหญ่สุด
+        for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
+            float[] hv = hsv(px[(y * st) * w + x * st]);
+            float d = Math.abs(hv[0] - hue);
+            if (d > 180) d = 360 - d;
+            m[y * gw + x] = d < 16 && hv[1] > 0.35f && hv[2] > 0.3f;   // ผ้าทั้งผืน (ไล่สีได้) + ยางขอบสีเดียวกัน
+        }
+        // ก้อนที่ใหญ่ที่สุดที่แตะกลางจอ
         int[] lab = new int[gw * gh];
         int[] stack = new int[gw * gh];
         int bestN = 0, bx0 = 0, by0 = 0, bx1 = 0, by1 = 0, id = 0;
@@ -96,22 +111,63 @@ public final class PoolVision {
             if (!m[i] || lab[i] != 0) continue;
             id++;
             int sp = 0, n = 0, x0 = gw, y0 = gh, x1 = 0, y1 = 0;
+            boolean center = false;
             stack[sp++] = i;
             lab[i] = id;
             while (sp > 0) {
                 int k = stack[--sp], x = k % gw, y = k / gw;
                 n++;
+                if (x > gw * 0.35f && x < gw * 0.65f && y > gh * 0.35f && y < gh * 0.65f) center = true;
                 x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
                 if (x > 0 && m[k - 1] && lab[k - 1] == 0) { lab[k - 1] = id; stack[sp++] = k - 1; }
                 if (x < gw - 1 && m[k + 1] && lab[k + 1] == 0) { lab[k + 1] = id; stack[sp++] = k + 1; }
                 if (y > 0 && m[k - gw] && lab[k - gw] == 0) { lab[k - gw] = id; stack[sp++] = k - gw; }
                 if (y < gh - 1 && m[k + gw] && lab[k + gw] == 0) { lab[k + gw] = id; stack[sp++] = k + gw; }
             }
-            if (n > bestN) { bestN = n; bx0 = x0; by0 = y0; bx1 = x1; by1 = y1; }
+            if (center && n > bestN) { bestN = n; bx0 = x0; by0 = y0; bx1 = x1; by1 = y1; }
         }
-        float bw = (bx1 - bx0 + 1) * st, bh = (by1 - by0 + 1) * st;
-        if (bestN < gw * gh * 0.08f || bw < 100 || bh < 60) return null;
-        return new float[]{bx0 * st, by0 * st, bw, bh};
+        float L = bx0 * st, T = by0 * st, R = (bx1 + 1) * st, B = (by1 + 1) * st;
+        if (bestN < gw * gh * 0.08f || R - L < 100 || B - T < 60) return null;
+        // ขอบยาง (cushion) อยู่ในก้อนเดียวกับผ้า: หาเส้นจมูกยาง = จุดที่สว่าง→มืดลงชัดๆ ด้านในสุดของแถบขอบ
+        float nl = nose(px, w, h, L, T, R, B, 0), nr = nose(px, w, h, L, T, R, B, 1);
+        float nt = nose(px, w, h, L, T, R, B, 2), nb = nose(px, w, h, L, T, R, B, 3);
+        if (nl > 0) L = nl;
+        if (nr > 0) R = nr;
+        if (nt > 0) T = nt;
+        if (nb > 0) B = nb;
+        return new float[]{L, T, R - L, B - T};
+    }
+
+    /** side 0=ซ้าย 1=ขวา 2=บน 3=ล่าง: ตำแหน่งจมูกยาง (มัธยฐานหลายแนว) หรือ -1 */
+    private static float nose(int[] px, int w, int h, float L, float T, float R, float B, int side) {
+        boolean horiz = side < 2;
+        float span = horiz ? R - L : B - T;
+        int band = Math.round(span * 0.12f);
+        float[] f = {0.2f, 0.3f, 0.4f, 0.6f, 0.7f, 0.8f};
+        float[] found = new float[f.length];
+        int n = 0;
+        for (float fr : f) {
+            int fixed = Math.round(horiz ? T + (B - T) * fr : L + (R - L) * fr);
+            int start = Math.round(side == 0 ? L : side == 1 ? R - 1 : side == 2 ? T : B - 1);
+            int step = (side == 0 || side == 2) ? 1 : -1;
+            int inner = -1;
+            for (int k = 0; k < band; k++) {
+                int a = start + step * k, b = a + step * 4;
+                int pa = horiz ? px[clampI(fixed, h) * w + clampI(a, w)] : px[clampI(a, h) * w + clampI(fixed, w)];
+                int pb = horiz ? px[clampI(fixed, h) * w + clampI(b, w)] : px[clampI(b, h) * w + clampI(fixed, w)];
+                int va = Math.max((pa >> 16) & 255, Math.max((pa >> 8) & 255, pa & 255));
+                int vb = Math.max((pb >> 16) & 255, Math.max((pb >> 8) & 255, pb & 255));
+                if (va - vb > Math.max(35, va / 4)) inner = a + step * 2;
+            }
+            if (inner >= 0) found[n++] = inner;
+        }
+        if (n < 3) return -1;
+        Arrays.sort(found, 0, n);
+        return found[n / 2];
+    }
+
+    private static int clampI(int v, int n) {
+        return v < 0 ? 0 : v >= n ? n - 1 : v;
     }
 
     /* ---------------- หาลูก ---------------- */
@@ -123,266 +179,308 @@ public final class PoolVision {
     /** ignore = {x, y, w, h} บริเวณที่ไม่ต้องอ่าน (ปุ่มลอยของแอพเอง) */
     public static List<Ball> balls(BoardReader.Pixels px, float l, float t, float w, float h, float[] ignore) {
         float shortSide = Math.min(w, h);
-        int st = Math.max(1, Math.round(shortSide / 180f));
-        int gw = Math.max(1, Math.round(w / st)), gh = Math.max(1, Math.round(h / st));
+        int st = Math.max(1, Math.round(shortSide / 400f));
+        int gw = Math.max(16, (int) (w / st)), gh = Math.max(16, (int) (h / st));
         int n = gw * gh;
         int[] g = new int[n];
-        for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) g[y * gw + x] = px.rgb(Math.round(l + x * st), Math.round(t + y * st));
-        // สีผ้าเฉพาะที่ (ผ้าหลายเกมไล่สีสว่างตรงกลาง มืดที่ขอบ): มัธยฐานของแต่ละบล็อก
-        int bx = 12, by = Math.max(4, Math.round(12f * gh / gw));
-        int[] bg = new int[bx * by];
-        for (int j = 0; j < by; j++) {
-            for (int i = 0; i < bx; i++) {
-                int x0 = i * gw / bx, x1 = (i + 1) * gw / bx, y0 = j * gh / by, y1 = (j + 1) * gh / by;
-                int cnt = Math.max(1, (x1 - x0) * (y1 - y0));
-                int[] r = new int[cnt], gg = new int[cnt], bb = new int[cnt];
-                int k = 0;
-                for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
-                    int p = g[y * gw + x];
-                    r[k] = (p >> 16) & 255; gg[k] = (p >> 8) & 255; bb[k] = p & 255; k++;
-                }
-                if (k == 0) continue;
-                Arrays.sort(r, 0, k); Arrays.sort(gg, 0, k); Arrays.sort(bb, 0, k);
-                bg[j * bx + i] = r[k / 2] << 16 | gg[k / 2] << 8 | bb[k / 2];
+        boolean[] om = new boolean[n];
+        for (int y = 0; y < gh; y++) {
+            int sy = Math.round(t + y * st);
+            for (int x = 0; x < gw; x++) {
+                int sx = Math.round(l + x * st), i = y * gw + x;
+                boolean skip = ignore != null && sx >= ignore[0] && sx < ignore[0] + ignore[2] && sy >= ignore[1] && sy < ignore[1] + ignore[3];
+                int p = skip ? 0 : px.rgb(sx, sy);
+                om[i] = skip || ours(p);
+                g[i] = p;
             }
         }
-        boolean[] m = new boolean[n];
-        int edge = Math.max(1, Math.round(gh * 0.012f));
-        int[] dif = new int[n];
-        int[] hist = new int[766];
+        // เส้น/จุดที่แอพวาดเอง (รวมขอบเบลอรอบๆ): เติมด้วยสีข้างๆ ไม่ให้เกิดขอบ
         for (int y = 0; y < gh; y++) {
             for (int x = 0; x < gw; x++) {
-                int bi = Math.min(by - 1, y * by / gh) * bx + Math.min(bx - 1, x * bx / gw);
-                int d = cd(g[y * gw + x], bg[bi]);
-                dif[y * gw + x] = d;
-                hist[d]++;
+                int i = y * gw + x;
+                boolean near = om[i] || (x > 0 && om[i - 1]) || (x < gw - 1 && om[i + 1]) || (y > 0 && om[i - gw]) || (y < gh - 1 && om[i + gw]);
+                if (near) g[i] = x > 0 ? g[i - 1] : (y > 0 ? g[i - gw] : g[i]);
             }
         }
-        // เกณฑ์ปรับตามโต๊ะ: ลูกกินพื้นที่ไม่ถึง ~8% ของโต๊ะ จุดอื่นคือลายผ้า/แสงไล่สี
-        int acc = 0, p90 = 0;
-        for (int d = 0; d < 766; d++) { acc += hist[d]; if (acc >= n * 0.9f) { p90 = d; break; } }
-        int thr = Math.max(38, Math.min(90, p90 + 25));
-        for (int y = edge; y < gh - edge; y++) {
-            for (int x = edge; x < gw - edge; x++) {
-                int k = y * gw + x;
-                m[k] = dif[k] > thr && !ours(g[k]);
-            }
-        }
-        // ลบเส้นที่แอพวาดเองออกจากภาพ (ไม่งั้นเส้นของเราจะกลายเป็นลูก/เส้นเล็งปลอม)
-        for (float[] sgm : ignoreSegs) {
-            float len = (float) Math.hypot(sgm[2] - sgm[0], sgm[3] - sgm[1]);
-            for (float u = 0; u <= len; u += st) {
-                float x = sgm[0] + (sgm[2] - sgm[0]) * u / Math.max(1, len), y = sgm[1] + (sgm[3] - sgm[1]) * u / Math.max(1, len);
-                int gx = Math.round((x - l) / st), gy = Math.round((y - t) / st);
-                for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
-                    int xx = gx + dx, yy = gy + dy;
-                    if (xx >= 0 && yy >= 0 && xx < gw && yy < gh) m[yy * gw + xx] = false;
+        // สีผ้าเฉพาะที่ (ผ้าไล่สี กลางสว่าง ขอบมืด): มัธยฐานแต่ละบล็อก
+        int bx = 12, by = Math.max(4, Math.round(12f * gh / gw));
+        int[] bgc = new int[bx * by];
+        int[] cr = new int[4096], cg = new int[4096], cb = new int[4096];
+        for (int j = 0; j < by; j++) {
+            for (int i = 0; i < bx; i++) {
+                int x0 = i * gw / bx, x1 = (i + 1) * gw / bx, y0 = j * gh / by, y1 = (j + 1) * gh / by, c = 0;
+                for (int y = y0; y < y1; y += 2) for (int x = x0; x < x1; x += 2) {
+                    if (c >= 4096) break;
+                    int p = g[y * gw + x];
+                    cr[c] = (p >> 16) & 255; cg[c] = (p >> 8) & 255; cb[c] = p & 255; c++;
                 }
+                if (c == 0) continue;
+                Arrays.sort(cr, 0, c); Arrays.sort(cg, 0, c); Arrays.sort(cb, 0, c);
+                bgc[j * bx + i] = cr[c / 2] << 16 | cg[c / 2] << 8 | cb[c / 2];
             }
         }
-        // ระยะถึงขอบก้อน (chamfer): กลางลูกมีค่าสูงสุด ≈ รัศมี, เส้นบางๆ (เส้นเล็ง/ไม้คิว) มีค่าต่ำ
-        int[] dt = new int[n];
-        final int INF = 1 << 20;
-        for (int i = 0; i < n; i++) dt[i] = m[i] ? INF : 0;
-        for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
-            int i = y * gw + x;
-            if (dt[i] == 0) continue;
-            int v = dt[i];
-            if (x > 0) v = Math.min(v, dt[i - 1] + 3);
-            if (y > 0) {
-                v = Math.min(v, dt[i - gw] + 3);
-                if (x > 0) v = Math.min(v, dt[i - gw - 1] + 4);
-                if (x < gw - 1) v = Math.min(v, dt[i - gw + 1] + 4);
-            }
-            if (x == 0 || y == 0 || x == gw - 1 || y == gh - 1) v = Math.min(v, 3);
-            dt[i] = v;
-        }
-        for (int y = gh - 1; y >= 0; y--) for (int x = gw - 1; x >= 0; x--) {
-            int i = y * gw + x;
-            if (dt[i] == 0) continue;
-            int v = dt[i];
-            if (x < gw - 1) v = Math.min(v, dt[i + 1] + 3);
-            if (y < gh - 1) {
-                v = Math.min(v, dt[i + gw] + 3);
-                if (x < gw - 1) v = Math.min(v, dt[i + gw + 1] + 4);
-                if (x > 0) v = Math.min(v, dt[i + gw - 1] + 4);
-            }
-            dt[i] = v;
-        }
-        // ขนาดลูก: มัธยฐานของยอด DT
-        List<Integer> peaks = new ArrayList<>();
-        for (int y = 1; y < gh - 1; y++) for (int x = 1; x < gw - 1; x++) {
-            int i = y * gw + x, v = dt[i];
-            if (v < 9) continue;   // < 3 จุด
-            if (v >= dt[i - 1] && v >= dt[i + 1] && v >= dt[i - gw] && v >= dt[i + gw] && v > dt[i - gw - 1] && v > dt[i + gw + 1]) peaks.add(v);
-        }
-        // ขนาดลูก: ลองหลายค่าจากยอด DT แล้วเลือกค่าที่ได้ลูกกลมมากที่สุด (ทนต่อตัวหนังสือ/เอฟเฟกต์บนโต๊ะ)
-        List<Ball> out = new ArrayList<>();
-        if (peaks.isEmpty()) return out;
-        java.util.Collections.sort(peaks);
-        float minR = shortSide / 90f / st;
-        float lastR = -1, bestScore = 0;
-        // ขนาดลูก: ทดสอบทุกยอด DT ที่ขนาดของมันเอง เก็บเฉพาะยอดที่เป็นก้อนกลมจริง แล้วใช้ค่ากลาง
-        // (เส้นเล็ง/ไม้คิวบางเกิน, ขอบรางไม่กลม, ตัวหนังสือไม่ผ่านการทดสอบวงรอบ)
-        List<Float> rs = new ArrayList<>();
-        for (int y = 1; y < gh - 1; y++) for (int x = 1; x < gw - 1; x++) {
-            int i = y * gw + x, v = dt[i];
-            if (v < 3 * minR) continue;
-            if (v < dt[i - 1] || v < dt[i + 1] || v < dt[i - gw] || v < dt[i + gw]) continue;
-            float Rp = v / 3f;
-            if (round(x, y, Rp, m, gw, gh)) rs.add(Rp);
-            if (rs.size() > 300) break;
-        }
-        if (rs.isEmpty()) return out;
-        java.util.Collections.sort(rs);
-        // หาลูกด้วยค่ากลาง (ทนขอบลูกที่จางๆ) แต่ใช้ขนาดจริงจากลูกเดี่ยว (ควอไทล์บน) ในการคำนวณการชน
-        float Rdet = rs.get(rs.size() / 2) + 0.5f;
-        float Rphys = rs.get(rs.size() * 3 / 4) + 0.5f;
-        // ขนาดที่จำไว้ใช้คำนวณการชนเท่านั้น (ถ้าสมเหตุสมผล) ส่วนการหาลูกยังวัดจากภาพทุกครั้ง
-        if (knownR >= shortSide / 60f && knownR <= shortSide / 20f) Rphys = knownR / st;
-        out = centersFor(Rdet, dt, m, g, gw, gh, l, t, st, ignore);
-        out = dropCushionRows(out, l, t, w, h);
-        for (Ball b : out) b.d = 2 * Rphys * st;
-        // ลูกจริงซ้อนกันไม่ได้: จุดที่ใกล้กันเกิน 0.8 เท่าของเส้นผ่านศูนย์กลาง = ลูกเดียวกัน
-        List<Ball> merged = new ArrayList<>();
-        float rBig = 0;
-        for (Ball b : out) rBig = Math.max(rBig, b.localR);
-        float mergeD = Math.max(out.isEmpty() ? 0 : out.get(0).d * 0.8f, rBig * 1.6f);
-        for (Ball b : out) {
-            boolean dup = false;
-            for (Ball o : merged) if (Math.hypot(o.x - b.x, o.y - b.y) < mergeD) { dup = true; break; }
-            if (!dup) merged.add(b);
-        }
-        out = merged;
-        // ลูกขาว = สว่าง และแทบไม่มีจุดสีสด (ลูกลายมีแถบสีราว 30–50%)
-        Ball cue = null;
-        float bestW = -1;
-        for (Ball b : out) {
-            float[] hv = hsv(b.rgb);
-            if (hv[2] < 0.55f) continue;
-            float ws = hv[2] - 1.5f * hv[1] - 2f * b.satFrac;
-            if (ws > bestW) { bestW = ws; cue = b; }
-        }
-        if (cue != null && bestW > 0.2f) {
-            cue.cue = true;
-            cue.name = "ขาว";
-        }
-        return out;
-    }
-
-    /** ขอบราง (แถบสีต่างจากผ้า) ถูกอ่านเป็น "ลูก" เรียงเป็นแถวชิดขอบ: แถวละ ≥4 จุดเรียงตรงริมโต๊ะ ตัดทิ้ง */
-    private static List<Ball> dropCushionRows(List<Ball> in, float l, float t, float w, float h) {
-        if (in.size() < 4) return in;
-        float D = in.get(0).d;
-        boolean[] drop = new boolean[in.size()];
-        for (int side = 0; side < 4; side++) {
-            List<Integer> near = new ArrayList<>();
-            for (int i = 0; i < in.size(); i++) {
-                Ball b = in.get(i);
-                float dist = side == 0 ? b.y - t : side == 1 ? t + h - b.y : side == 2 ? b.x - l : l + w - b.x;
-                if (dist < D * 2.2f) near.add(i);
-            }
-            // จัดกลุ่มตามระยะจากขอบ (เส้นตรงขนานขอบ)
-            for (int i : near) {
-                Ball a = in.get(i);
-                int same = 0;
-                for (int j : near) {
-                    Ball b = in.get(j);
-                    float da = side < 2 ? Math.abs(a.y - b.y) : Math.abs(a.x - b.x);
-                    if (da < D * 0.3f) same++;
+        BG bgm = new BG(bgc, bx, by, l, t, w, h);
+        // ขอบ (Sobel ทุกช่องสี เลือกช่องที่แรงสุด)
+        int ne = 0;
+        float[] ex = new float[n / 2], ey = new float[n / 2], eu = new float[n / 2], ev = new float[n / 2];
+        for (int y = 1; y < gh - 1 && ne < ex.length; y++) {
+            for (int x = 1; x < gw - 1 && ne < ex.length; x++) {
+                int i = y * gw + x;
+                int bm = 0, bgx = 0, bgy = 0;
+                for (int sh = 16; sh >= 0; sh -= 8) {
+                    int a00 = (g[i - gw - 1] >> sh) & 255, a01 = (g[i - gw] >> sh) & 255, a02 = (g[i - gw + 1] >> sh) & 255;
+                    int a10 = (g[i - 1] >> sh) & 255, a12 = (g[i + 1] >> sh) & 255;
+                    int a20 = (g[i + gw - 1] >> sh) & 255, a21 = (g[i + gw] >> sh) & 255, a22 = (g[i + gw + 1] >> sh) & 255;
+                    int sx = (a02 + 2 * a12 + a22) - (a00 + 2 * a10 + a20);
+                    int sy = (a20 + 2 * a21 + a22) - (a00 + 2 * a01 + a02);
+                    int m = sx * sx + sy * sy;
+                    if (m > bm) { bm = m; bgx = sx; bgy = sy; }
                 }
-                if (same >= 4) drop[i] = true;
+                if (bm < 110 * 110) continue;
+                float m = (float) Math.sqrt(bm);
+                ex[ne] = x; ey[ne] = y; eu[ne] = bgx / m; ev[ne] = bgy / m; ne++;
             }
         }
-        List<Ball> out = new ArrayList<>();
-        for (int i = 0; i < in.size(); i++) if (!drop[i]) out.add(in.get(i));
-        return out;
-    }
-
-    private static boolean round(int cx, int cy, float R, boolean[] m, int gw, int gh) {
-        int in = 0, tot = 0, ro = 0, rt = 0;
-        int lim = Math.round(R * 1.5f);
-        for (int dy = -lim; dy <= lim; dy++) {
-            for (int dx = -lim; dx <= lim; dx++) {
-                int xx = cx + dx, yy = cy + dy;
-                if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
-                float rr = (float) Math.hypot(dx, dy);
-                boolean mk = m[yy * gw + xx];
-                if (rr <= R * 0.9f) { tot++; if (mk) in++; }
-                else if (rr >= R * 1.2f && rr <= R * 1.5f) { rt++; if (mk) ro++; }
-            }
-        }
-        return tot > 0 && in >= tot * 0.8f && (rt == 0 || ro <= rt * 0.7f);
-    }
-
-    private static List<Ball> centersFor(float R, int[] dt, boolean[] m, int[] g, int gw, int gh, float l, float t, int st, float[] ignore) {
-        List<Ball> out = new ArrayList<>();
-        // จุดศูนย์กลางลูก: DT สูง (≥0.66R) แต่ไม่เกินลูกจริงมาก (ตัดก้อนใหญ่อย่างเอฟเฟกต์) + ไม่ซ้อนกัน
-        List<int[]> cand = new ArrayList<>();
-        for (int y = 1; y < gh - 1; y++) for (int x = 1; x < gw - 1; x++) {
-            int i = y * gw + x, v = dt[i];
-            if (v < 3 * R * 0.66f || v > 3 * R * 1.6f) continue;
-            cand.add(new int[]{v, x, y});
-        }
-        if (cand.size() > 6000) return out;   // ภาพไม่ใช่โต๊ะ/กรอบผิด: ไม่เสียเวลาคิดต่อ
-        cand.sort((p, q) -> q[0] - p[0]);
-        List<float[]> acc = new ArrayList<>();
-        for (int[] c : cand) {
-            boolean near = false;
-            for (float[] a2 : acc) if (Math.hypot(a2[0] - c[1], a2[1] - c[2]) < R * 1.6f) { near = true; break; }
-            if (near) continue;
-            // ต้องกลม: ในรัศมี 0.9R เป็นเนื้อลูกเกือบทั้งหมด
-            int in = 0, tot = 0, cin = 0, ctot = 0;
-            long cr = 0, cg = 0, cb = 0;
-            int cn = 0, satN = 0;
-            for (int dy = -Math.round(R); dy <= Math.round(R); dy++) {
-                for (int dx = -Math.round(R); dx <= Math.round(R); dx++) {
-                    float rr = (float) Math.hypot(dx, dy);
-                    int xx = c[1] + dx, yy = c[2] + dy;
-                    if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
-                    int k = yy * gw + xx;
-                    if (rr <= R * 0.9f) { tot++; if (m[k]) in++; }
-                    if (rr <= R * 0.4f) { ctot++; if (m[k]) cin++; }
-                    if (rr <= R * 0.7f) {
-                        int p = g[k];
-                        cr += (p >> 16) & 255; cg += (p >> 8) & 255; cb += p & 255; cn++;
-                        float[] hv = hsv(p);
-                        if (hv[1] > 0.35f && hv[2] > 0.25f) satN++;
+        float[] acc = new float[n], S = new float[n];
+        // ขนาดลูก: ใช้ที่จำไว้ถ้าสมเหตุสมผล ไม่งั้นหาเอง (ลองหลายรัศมี เลือกที่วงกลมคมสุด)
+        float Rf = knownR;
+        boolean est = !(Rf >= shortSide / 70f && Rf <= shortSide / 20f);
+        float R;
+        if (est) {
+            float r0 = Math.max(3f, shortSide / 70f / st), r1 = shortSide / 22f / st;
+            float bestSc = 0;
+            R = -1;
+            for (float r = r0; r <= r1; r += 0.5f) {
+                Arrays.fill(acc, 0);
+                vote(acc, gw, gh, ex, ey, eu, ev, ne, r);
+                box3(acc, S, gw, gh);
+                float[] top = topPeaks(S, gw, gh, r, 10, l, t, w, h, st);
+                float sc = 0;
+                for (int k = 0; k < top.length; k += 3) {
+                    // วงเลขบนลูกก็กลม: นับเฉพาะวงที่ข้างนอกเป็นผ้า (ลูกจริง)
+                    int cl = 0;
+                    for (int q = 0; q < 16; q++) {
+                        double a = q * Math.PI / 8;
+                        int xx = Math.round(top[k] + (float) Math.cos(a) * r * 1.4f), yy = Math.round(top[k + 1] + (float) Math.sin(a) * r * 1.4f);
+                        if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
+                        if (cd(g[yy * gw + xx], bgm.at(l + xx * st, t + yy * st)) < 45) cl++;
                     }
+                    sc += top[k + 2] * (0.15f + cl / 16f);
                 }
+                sc /= (float) (2 * Math.PI * r);
+                if (sc > bestSc) { bestSc = sc; R = r; }
             }
-            if (tot == 0 || in < tot * 0.9f || cn == 0) continue;   // ลูกจริงทึบเต็มวง
-            if (ctot > 0 && cin < ctot * 0.75f) continue;            // กลางวงเป็นผ้า = วงเล็งกลวงของเกม ไม่ใช่ลูก
-            // วงรอบนอก (1.2R–1.5R) ต้องเป็นผ้าเป็นส่วนใหญ่: ตัดแถบยาว (ขอบราง, ไม้คิว) และก้อนเอฟเฟกต์
-            int ro = 0, rt = 0;
-            for (int dy = -Math.round(R * 1.5f); dy <= Math.round(R * 1.5f); dy++) {
-                for (int dx = -Math.round(R * 1.5f); dx <= Math.round(R * 1.5f); dx++) {
-                    float rr = (float) Math.hypot(dx, dy);
-                    if (rr < R * 1.2f || rr > R * 1.5f) continue;
-                    int xx = c[1] + dx, yy = c[2] + dy;
-                    if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
-                    rt++;
-                    if (m[yy * gw + xx]) ro++;
-                }
+            if (R < 0) return new ArrayList<>();
+        } else {
+            R = Rf / st;
+        }
+        Arrays.fill(acc, 0);
+        for (float dr = -1f; dr <= 1.01f; dr += 0.5f) vote(acc, gw, gh, ex, ey, eu, ev, ne, R + dr);
+        box3(acc, S, gw, gh);
+        float norm = (float) (2 * Math.PI * R) * 5f;
+        float[] peaks = topPeaks(S, gw, gh, R, 40, l, t, w, h, st);
+        float RF = R * st;
+        List<Ball> out = new ArrayList<>();
+        List<float[]> scored = new ArrayList<>();
+        for (int k = 0; k < peaks.length; k += 3) {
+            float sc = peaks[k + 2] / norm;
+            if (sc < 0.5f) continue;
+            float cx = l + peaks[k] * st, cy = t + peaks[k + 1] * st;
+            // ปรับจุดศูนย์กลางให้แม่นที่ความละเอียดเต็ม: ขอบวงกลมคมที่สุด
+            float bestE = -1, fx = cx, fy = cy;
+            for (int dy = -st; dy <= st; dy++) for (int dx = -st; dx <= st; dx++) {
+                float e = ringEdge(px, cx + dx, cy + dy, RF, 24, null);
+                if (e > bestE) { bestE = e; fx = cx + dx; fy = cy + dy; }
             }
-            if (rt > 0 && ro > rt * 0.7f) continue;
-            float wx = l + c[1] * st, wy = t + c[2] * st;
-            if (ignore != null && wx > ignore[0] - R * st && wx < ignore[0] + ignore[2] + R * st
-                    && wy > ignore[1] - R * st && wy < ignore[1] + ignore[3] + R * st) continue;
-            acc.add(new float[]{c[1], c[2]});
-            Ball b = new Ball();
-            b.x = l + c[1] * st;
-            b.y = t + c[2] * st;
-            b.d = 2 * R * st;
-            b.localR = (dt[c[2] * gw + c[1]] / 3f + 0.5f) * st;
-            b.rgb = (int) (cr / cn) << 16 | (int) (cg / cn) << 8 | (int) (cb / cn);
-            b.satFrac = satN / (float) cn;
-            b.name = colorName(b.rgb);
+            cx = fx; cy = fy;
+            if (!insidePlay(cx, cy, RF, l, t, w, h)) continue;
+            if (ignore != null && cx > ignore[0] - RF && cx < ignore[0] + ignore[2] + RF && cy > ignore[1] - RF && cy < ignore[1] + ignore[3] + RF) continue;
+            float[] sup = new float[1];
+            ringEdge(px, cx, cy, RF, 24, sup);
+            Ball b = describe(px, cx, cy, RF, bgm);
+            if (b == null) continue;              // ข้างในเป็นผ้า = วงเล็ง/วงไฮไลต์ของเกม ไม่ใช่ลูก
+            if (sup[0] < 0.35f) continue;
+            scored.add(new float[]{sc + sup[0] * 0.5f, out.size()});
+            b.score = sc;
             out.add(b);
         }
-        return out;
+        scored.sort((p, q) -> Float.compare(q[0], p[0]));
+        List<Ball> res = new ArrayList<>();
+        for (float[] s : scored) {
+            Ball b = out.get((int) s[1]);
+            boolean dup = false;
+            for (Ball o : res) if (Math.hypot(o.x - b.x, o.y - b.y) < RF * 1.6f) { dup = true; break; }
+            if (!dup) res.add(b);
+            if (res.size() >= 22) break;
+        }
+        // ขนาดลูกจริง: วัดจากลูกที่อยู่เดี่ยวๆ
+        List<Float> rs = new ArrayList<>();
+        for (Ball b : res) {
+            float near = Float.MAX_VALUE;
+            for (Ball o : res) if (o != b) near = Math.min(near, (float) Math.hypot(o.x - b.x, o.y - b.y));
+            if (near < RF * 2.8f) continue;
+            float lr = measureR(px, b.x, b.y, RF);
+            if (lr > 0) { b.localR = lr; rs.add(lr); }
+        }
+        if (est && res.size() >= 2) {
+            float rr = RF;
+            if (rs.size() >= 2) { java.util.Collections.sort(rs); rr = rs.get(rs.size() / 2); }
+            if (rr >= shortSide / 70f && rr <= shortSide / 20f) knownR = rr;
+        }
+        return res;
     }
 
+    /** สีผ้าเฉพาะที่ แบบไล่ระดับ (bilinear ระหว่างบล็อก) */
+    private static final class BG {
+        final int[] c; final int bx, by; final float l, t, w, h;
+        BG(int[] c, int bx, int by, float l, float t, float w, float h) { this.c = c; this.bx = bx; this.by = by; this.l = l; this.t = t; this.w = w; this.h = h; }
+        int at(float x, float y) {
+            float fx = (x - l) / w * bx - 0.5f, fy = (y - t) / h * by - 0.5f;
+            int x0 = Math.max(0, Math.min(bx - 1, (int) Math.floor(fx))), y0 = Math.max(0, Math.min(by - 1, (int) Math.floor(fy)));
+            int x1 = Math.min(bx - 1, x0 + 1), y1 = Math.min(by - 1, y0 + 1);
+            float ax = Math.max(0, Math.min(1, fx - x0)), ay = Math.max(0, Math.min(1, fy - y0));
+            int out = 0;
+            for (int sh = 16; sh >= 0; sh -= 8) {
+                float v = ((c[y0 * bx + x0] >> sh) & 255) * (1 - ax) * (1 - ay) + ((c[y0 * bx + x1] >> sh) & 255) * ax * (1 - ay)
+                        + ((c[y1 * bx + x0] >> sh) & 255) * (1 - ax) * ay + ((c[y1 * bx + x1] >> sh) & 255) * ax * ay;
+                out |= Math.round(v) << sh;
+            }
+            return out;
+        }
+    }
+
+    private static void vote(float[] acc, int gw, int gh, float[] ex, float[] ey, float[] eu, float[] ev, int ne, float r) {
+        for (int k = 0; k < ne; k++) {
+            int x1 = Math.round(ex[k] + eu[k] * r), y1 = Math.round(ey[k] + ev[k] * r);
+            if (x1 >= 0 && y1 >= 0 && x1 < gw && y1 < gh) acc[y1 * gw + x1] += 1;
+            int x2 = Math.round(ex[k] - eu[k] * r), y2 = Math.round(ey[k] - ev[k] * r);
+            if (x2 >= 0 && y2 >= 0 && x2 < gw && y2 < gh) acc[y2 * gw + x2] += 1;
+        }
+    }
+
+    private static void box3(float[] a, float[] s, int gw, int gh) {
+        Arrays.fill(s, 0);
+        for (int y = 1; y < gh - 1; y++) for (int x = 1; x < gw - 1; x++) {
+            int i = y * gw + x;
+            s[i] = a[i - gw - 1] + a[i - gw] + a[i - gw + 1] + a[i - 1] + a[i] + a[i + 1] + a[i + gw - 1] + a[i + gw] + a[i + gw + 1];
+        }
+    }
+
+    /** จุดยอดสูงสุด k จุด (ห่างกัน ≥ 1.5r) ที่อยู่ในพื้นที่เล่นได้ คืน {x,y,v,...} ในพิกัดกริด */
+    private static float[] topPeaks(float[] S, int gw, int gh, float r, int k, float l, float t, float w, float h, int st) {
+        float[] px = new float[k], py = new float[k], pv = new float[k];
+        int cnt = 0;
+        float min2 = (1.5f * r) * (1.5f * r);
+        for (int y = 1; y < gh - 1; y++) {
+            for (int x = 1; x < gw - 1; x++) {
+                int i = y * gw + x;
+                float v = S[i];
+                if (v <= 0 || (cnt == k && v <= pv[k - 1])) continue;
+                if (v < S[i - 1] || v < S[i + 1] || v < S[i - gw] || v < S[i + gw] || v < S[i - gw - 1] || v < S[i + gw + 1] || v < S[i - gw + 1] || v < S[i + gw - 1]) continue;
+                if (!insidePlay(l + x * st, t + y * st, r * st, l, t, w, h)) continue;
+                // ใกล้ยอดเดิม: เก็บอันที่สูงกว่า
+                int j = -1;
+                for (int q = 0; q < cnt; q++) { float dx = px[q] - x, dy = py[q] - y; if (dx * dx + dy * dy < min2) { j = q; break; } }
+                if (j >= 0) {
+                    if (pv[j] >= v) continue;
+                    for (int q = j; q < cnt - 1; q++) { px[q] = px[q + 1]; py[q] = py[q + 1]; pv[q] = pv[q + 1]; }
+                    cnt--;
+                }
+                int pos = cnt < k ? cnt : k - 1;
+                while (pos > 0 && pv[pos - 1] < v) { if (pos < k) { px[pos] = px[pos - 1]; py[pos] = py[pos - 1]; pv[pos] = pv[pos - 1]; } pos--; }
+                px[pos] = x; py[pos] = y; pv[pos] = v;
+                if (cnt < k) cnt++;
+            }
+        }
+        float[] o = new float[cnt * 3];
+        for (int q = 0; q < cnt; q++) { o[q * 3] = px[q]; o[q * 3 + 1] = py[q]; o[q * 3 + 2] = pv[q]; }
+        return o;
+    }
+
+    /** จุดศูนย์กลางลูกต้องอยู่ในพื้นที่เล่น และไม่อยู่ในปากหลุม */
+    private static boolean insidePlay(float x, float y, float R, float l, float t, float w, float h) {
+        if (x < l + R * 0.7f || x > l + w - R * 0.7f || y < t + R * 0.7f || y > t + h - R * 0.7f) return false;
+        float[][] P = pockets(l, t, w, h);
+        for (int i = 0; i < 6; i++) {
+            float lim = (i == 1 || i == 4) ? R * 1.25f : R * 1.7f;
+            if (Math.hypot(x - P[i][0], y - P[i][1]) < lim) return false;
+        }
+        return true;
+    }
+
+    /** ความคมของขอบวงกลมรัศมี R (สีข้างในต่างจากข้างนอก) — sup[0] = สัดส่วนทิศที่มีขอบชัด */
+    private static float ringEdge(BoardReader.Pixels px, float cx, float cy, float R, int k, float[] sup) {
+        float s = 0;
+        int c = 0;
+        for (int i = 0; i < k; i++) {
+            double a = i * 2 * Math.PI / k;
+            float u = (float) Math.cos(a), v = (float) Math.sin(a);
+            int pi = px.rgb(Math.round(cx + u * R * 0.8f), Math.round(cy + v * R * 0.8f));
+            int po = px.rgb(Math.round(cx + u * R * 1.25f), Math.round(cy + v * R * 1.25f));
+            if (ours(po)) continue;
+            int d = cd(pi, po);
+            s += Math.min(d, 200);
+            if (d > 60) c++;
+        }
+        if (sup != null) sup[0] = c / (float) k;
+        return s;
+    }
+
+    /** อ่านสีลูกจากข้างในวง: null ถ้าข้างในเป็นผ้า (วงกลวง) */
+    private static Ball describe(BoardReader.Pixels px, float cx, float cy, float R, BG bgm) {
+        int cloth = bgm.at(cx, cy);
+        int non = 0, tot = 0, white = 0, sat = 0;
+        long sr = 0, sg = 0, sb = 0, ar = 0, ag = 0, ab = 0;
+        int ns = 0;
+        for (int ring = 0; ring <= 3; ring++) {
+            float rr = R * 0.2f * ring;
+            int m = ring == 0 ? 1 : ring * 6;
+            for (int i = 0; i < m; i++) {
+                double a = i * 2 * Math.PI / m + ring * 0.3;
+                int p = px.rgb(Math.round(cx + (float) Math.cos(a) * rr), Math.round(cy + (float) Math.sin(a) * rr));
+                if (ours(p)) continue;
+                tot++;
+                int R0 = (p >> 16) & 255, G0 = (p >> 8) & 255, B0 = p & 255;
+                int mx = Math.max(R0, Math.max(G0, B0)), mn = Math.min(R0, Math.min(G0, B0));
+                if (cd(p, cloth) > 45) non++;
+                ar += R0; ag += G0; ab += B0;
+                if (mx >= 175 && mx - mn <= 0.3f * mx) white++;
+                else { sr += R0; sg += G0; sb += B0; ns++; if (mx > 70 && mx - mn > 0.4f * mx) sat++; }
+            }
+        }
+        if (tot < 10 || non < tot * 0.5f) return null;
+        Ball b = new Ball();
+        b.x = cx; b.y = cy; b.d = 2 * R; b.localR = R;
+        b.whiteFrac = white / (float) tot;
+        b.satFrac = sat / (float) tot;
+        if (ns >= tot * 0.3f) b.rgb = (int) (sr / ns) << 16 | (int) (sg / ns) << 8 | (int) (sb / ns);
+        else b.rgb = (int) (ar / tot) << 16 | (int) (ag / tot) << 8 | (int) (ab / tot);
+        b.name = b.whiteFrac > 0.75f ? "ขาว" : colorName(b.rgb);
+        return b;
+    }
+
+    /** รัศมีจริงของลูกเดี่ยว: ระยะที่สีเปลี่ยนแรงสุดตามแนวรัศมี (มัธยฐาน 24 ทิศ) */
+    private static float measureR(BoardReader.Pixels px, float cx, float cy, float R) {
+        float[] rs = new float[24];
+        int n = 0;
+        for (int i = 0; i < 24; i++) {
+            double a = i * Math.PI / 12;
+            float u = (float) Math.cos(a), v = (float) Math.sin(a);
+            float best = 0, br = -1;
+            int prev = px.rgb(Math.round(cx + u * R * 0.6f), Math.round(cy + v * R * 0.6f));
+            for (float r = R * 0.6f + 1; r <= R * 1.5f; r += 1f) {
+                int p = px.rgb(Math.round(cx + u * r), Math.round(cy + v * r));
+                if (ours(p)) { br = -1; break; }
+                int d = cd(p, prev);
+                if (d > best) { best = d; br = r - 0.5f; }
+                prev = p;
+            }
+            if (br > 0 && best > 50) rs[n++] = br;
+        }
+        if (n < 12) return -1;
+        Arrays.sort(rs, 0, n);
+        return rs[n / 2];
+    }
     /* ---------------- เส้นเล็งเรียลไทม์ ---------------- */
 
     /** สีที่แอพใช้วาดเส้นเอง (ต้องไม่เอาไปนับเป็นเส้นของเกม/เป็นลูก) */
@@ -442,8 +540,11 @@ public final class PoolVision {
         return best;
     }
 
+    /** สีที่แอพวาดเอง (เขียวมะนาว/ชมพูบานเย็น ผ่านความโปร่ง 80%) — ห้ามนับเป็นลูกหรือเส้นของเกม */
     public static boolean ours(int p) {
-        return cd(p, OUR_CUE) < 90 || cd(p, OUR_OBJ) < 90;
+        int R = (p >> 16) & 255, G = (p >> 8) & 255, B = p & 255;
+        if (G >= 170 && G - R >= 60 && G - B >= 100) return true;
+        return R >= 170 && B >= 170 && G <= 100;
     }
 
     /**
@@ -540,6 +641,7 @@ public final class PoolVision {
         public Ball hit;
         public int cuePocket = -1, objPocket = -1;
         public float gx, gy;
+        public Ball cueSecond;      // ไม่โดนลูกแรก แต่เด้งรางแล้วไปโดนลูกนี้
     }
 
     private static float[][] pockets(float l, float t, float w, float h) {
@@ -739,6 +841,276 @@ public final class PoolVision {
             int[] pk3 = {-1};
             List<float[]> ap = new ArrayList<>();
             run(g[0], g[1], txv / tl, tyv / tl, cg, cueWorld, l, t, w, h, L * 0.9f * tl, ap, pk3);
+            for (int i = 1; i < ap.size(); i++) tr.cuePath.add(ap.get(i));
+            if (pk3[0] >= 0) tr.cuePocket = pk3[0];
+        }
+        return tr;
+    }
+
+    /* ---------------- อ่านเส้นเล็งของเกมเอง ---------------- */
+
+    /** ผลการอ่านเส้นเล็งของเกม: ลูกขาว ทิศ ปลายเส้น และวงเล็ง (จุดที่ลูกขาวจะไปถึง) */
+    public static final class Aim {
+        public Ball cue;
+        public float dx, dy;        // ทิศแทง
+        public float gx, gy;        // ศูนย์กลางวงเล็ง (ลูกขาวตอนชน)
+        public boolean ring;        // เจอวงเล็งจริง
+        public float ox = Float.NaN, oy;   // ทิศลูกเป้าที่เกมวาด (ถ้าเจอ)
+        public float len;           // ความยาวเส้น
+    }
+
+    /** สีผ้าโดยรวม {hue, sat}: มัธยฐานจากตารางจุดทั่วโต๊ะ */
+    private static float[] clothRef(BoardReader.Pixels px, float l, float t, float w, float h) {
+        float[] hs = new float[81], ss = new float[81];
+        int n = 0;
+        for (int j = 1; j <= 9; j++) for (int i = 1; i <= 9; i++) {
+            float[] hv = hsv(px.rgb(Math.round(l + w * i / 10f), Math.round(t + h * j / 10f)));
+            hs[n] = hv[0]; ss[n] = hv[1]; n++;
+        }
+        Arrays.sort(hs, 0, n); Arrays.sort(ss, 0, n);
+        return new float[]{hs[n / 2], ss[n / 2]};
+    }
+
+    private static boolean clothLike(int p, float[] cl) {
+        if (lineWhite(p) || ours(p)) return false;
+        float[] hv = hsv(p);
+        float dh = Math.abs(hv[0] - cl[0]);
+        if (dh > 180) dh = 360 - dh;
+        return dh < 20 && hv[1] > cl[1] * 0.6f && hv[2] > 0.15f;
+    }
+
+    private static boolean lineWhite(int p) {
+        int R = (p >> 16) & 255, G = (p >> 8) & 255, B = p & 255;
+        int mx = Math.max(R, Math.max(G, B)), mn = Math.min(R, Math.min(G, B));
+        return mx >= 200 && mx - mn <= 45;
+    }
+
+    private static boolean whiteNear(BoardReader.Pixels px, float x, float y, float nx, float ny, float half) {
+        return whiteNear3(px, x, y, nx, ny, half) == 1;
+    }
+
+    /** 1 = มีเส้นขาว, 0 = ไม่มี, 2 = ถูกเส้นของแอพเองบัง (ไม่นับทั้งเจอและขาด) */
+    private static int whiteNear3(BoardReader.Pixels px, float x, float y, float nx, float ny, float half) {
+        boolean o2 = false;
+        for (float o = -half; o <= half + 0.01f; o += 1.5f) {
+            int p = px.rgb(Math.round(x + nx * o), Math.round(y + ny * o));
+            if (lineWhite(p)) return 1;
+            if (ours(p)) o2 = true;
+        }
+        return o2 ? 2 : 0;
+    }
+
+    /** ความยาวของเส้นขาวต่อเนื่องที่เริ่มจากขอบลูก (พิกเซล) */
+    private static float whiteRun(BoardReader.Pixels px, float cx, float cy, float dx, float dy, float R, float maxLen, float half,
+                                  float l, float t, float w, float h) {
+        float s0 = R * 1.08f, last = -1;
+        int gap = 0;
+        for (float s = s0; s < s0 + maxLen; s += 2f) {
+            float x = cx + dx * s, y = cy + dy * s;
+            if (x < l - R || y < t - R || x > l + w + R || y > t + h + R) break;
+            int wv = whiteNear3(px, x, y, -dy, dx, half);
+            if (wv == 2) continue;
+            if (wv == 1) { last = s; gap = 0; }
+            else if (last < 0 ? s - s0 > 8 : ++gap > 2) break;
+        }
+        return last < 0 ? 0 : last - s0;
+    }
+
+    /**
+     * เส้นเล็งสีขาวของเกม: เริ่มที่ขอบลูกขาว ไปจบที่วงเล็ง (วงกลมขาวกลวงขนาดเท่าลูก)
+     * prefer = ลูกขาวเฟรมก่อน (ลองก่อน เร็วกว่า)
+     */
+    public static Aim gameAim(BoardReader.Pixels px, List<Ball> balls, float l, float t, float w, float h, Ball prefer) {
+        if (balls.isEmpty()) return null;
+        float R = balls.get(0).d / 2;
+        List<Ball> cands = new ArrayList<>();
+        for (Ball b : balls) if (b.whiteFrac >= 0.4f) cands.add(b);
+        cands.sort((p, q) -> Float.compare(q.whiteFrac, p.whiteFrac));
+        if (prefer != null) {
+            for (Ball b : balls) if (Math.hypot(b.x - prefer.x, b.y - prefer.y) < R * 0.6f) { cands.remove(b); cands.add(0, b); break; }
+        }
+        if (cands.size() > 5) cands = cands.subList(0, 5);
+        Ball cue = null;
+        float bestRun = R * 2.5f, bestA = 0;
+        for (Ball b : cands) {
+            for (int ai = 0; ai < 360; ai++) {
+                double a = ai * Math.PI / 180;
+                float run = whiteRun(px, b.x, b.y, (float) Math.cos(a), (float) Math.sin(a), R, R * 12, 2.5f, l, t, w, h);
+                if (run > bestRun) { bestRun = run; bestA = (float) a; cue = b; }
+            }
+            if (cue == b && b == cands.get(0) && bestRun > R * 6) break;   // ลูกแรกมีเส้นยาวชัด: พอแล้ว
+        }
+        if (cue == null) return null;
+        // ปรับทิศละเอียด: กึ่งกลางเส้นทีละช่วง แล้วหาเส้นตรงที่พอดีสุด (PCA)
+        float dx = (float) Math.cos(bestA), dy = (float) Math.sin(bestA);
+        float maxLen = Math.max(w, h) * 1.3f;
+        for (int pass = 0; pass < 2; pass++) {
+            float run = whiteRun(px, cue.x, cue.y, dx, dy, R, maxLen, pass == 0 ? 3f : 2f, l, t, w, h);
+            List<float[]> pts = new ArrayList<>();
+            for (float s = R * 1.2f; s < R * 1.08f + run; s += 3f) {
+                float x = cue.x + dx * s, y = cue.y + dy * s;
+                float so = 0;
+                int c = 0;
+                for (float o = -6; o <= 6; o += 1f) {
+                    if (lineWhite(px.rgb(Math.round(x - dy * o), Math.round(y + dx * o)))) { so += o; c++; }
+                }
+                if (c >= 2 && c <= 10) pts.add(new float[]{x - dy * so / c, y + dx * so / c});
+            }
+            if (pts.size() < 5) break;
+            double mx = 0, my = 0;
+            for (float[] q : pts) { mx += q[0]; my += q[1]; }
+            mx /= pts.size(); my /= pts.size();
+            double sxx = 0, sxy = 0, syy = 0;
+            for (float[] q : pts) { double ux = q[0] - mx, uy = q[1] - my; sxx += ux * ux; sxy += ux * uy; syy += uy * uy; }
+            double th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+            float fx = (float) Math.cos(th), fy = (float) Math.sin(th);
+            if (fx * dx + fy * dy < 0) { fx = -fx; fy = -fy; }
+            if (fx * dx + fy * dy < 0.995f) break;   // เพี้ยนเกิน: ใช้ทิศหยาบ
+            dx = fx; dy = fy;
+        }
+        float run = whiteRun(px, cue.x, cue.y, dx, dy, R, maxLen, 3f, l, t, w, h);
+        float ex = cue.x + dx * (R * 1.08f + run), ey = cue.y + dy * (R * 1.08f + run);
+        Aim A = new Aim();
+        A.cue = cue;
+        A.dx = dx; A.dy = dy;
+        A.len = run;
+        // วงเล็ง: วงขาวกลวงรัศมี ≈ R ที่ศูนย์กลางอยู่บนแนวเล็ง — เอาวงแรกที่เจอนับจากลูกขาว
+        // (วงไฮไลต์รอบลูกของเกมข้างในเป็นลูก ไม่ใช่ผ้า จึงไม่นับ)
+        float[] cl = clothRef(px, l, t, w, h);
+        float best = 0, gx = ex + dx * R, gy = ey + dy * R;
+        for (float sd = R * 2f; sd <= R * 2.2f + run && best < 0.6f; sd += 1.5f) {
+            for (float o = -2f; o <= 2.01f; o += 2f) {
+                float cx = cue.x + dx * sd - dy * o, cy = cue.y + dy * sd + dx * o;
+                for (float rr = R * 0.8f; rr <= R * 1.2f; rr += 1.5f) {
+                    int wn = 0;
+                    for (int i = 0; i < 32; i++) {
+                        double a2 = i * Math.PI / 16;
+                        if (lineWhite(px.rgb(Math.round(cx + (float) Math.cos(a2) * rr), Math.round(cy + (float) Math.sin(a2) * rr)))) wn++;
+                    }
+                    float f = wn / 32f;
+                    if (f < 0.6f || f <= best) continue;
+                    int in = 0, inN = 0;
+                    for (int i = 0; i < 12; i++) {
+                        double a2 = i * Math.PI / 6 + 0.26;
+                        float ux = (float) Math.cos(a2), uy = (float) Math.sin(a2);
+                        if (Math.abs(ux * dx + uy * dy) > 0.8f) continue;   // ข้ามแนวเส้นเล็ง
+                        int ip = px.rgb(Math.round(cx + ux * rr * 0.5f), Math.round(cy + uy * rr * 0.5f));
+                        if (ours(ip)) continue;
+                        inN++;
+                        if (clothLike(ip, cl)) in++;
+                    }
+                    if (inN < 3 || in < inN * 0.6f) continue;
+                    best = f; gx = cx; gy = cy;
+                }
+            }
+        }
+        A.ring = best >= 0.6f;
+        if (!A.ring) { gx = ex + dx * R; gy = ey + dy * R; }
+        // ให้วงอยู่บนแนวเล็งพอดี (ลูกขาววิ่งตรง)
+        float proj = (gx - cue.x) * dx + (gy - cue.y) * dy;
+        A.gx = cue.x + dx * proj; A.gy = cue.y + dy * proj;
+        // เส้นสั้นสีขาวของเกมที่ชี้ทิศลูกเป้า: ออกจากลูกเป้า (ห่างจากวง 2R) ไปทางเดียวกับแนวศูนย์กลาง
+        float bestW = 0;
+        for (int ai = 0; ai < 360; ai++) {
+            double a = ai * Math.PI / 180;
+            float ux = (float) Math.cos(a), uy = (float) Math.sin(a);
+            if (ux * dx + uy * dy < 0.05f) continue;        // ลูกเป้าต้องอยู่ข้างหน้า
+            int c = 0, n = 0;
+            if (!insidePlay(A.gx + ux * 2 * R, A.gy + uy * 2 * R, R * 1.4f, l, t, w, h)) continue;
+            for (float s = R * 3.25f; s <= R * 4.2f; s += 2f) {
+                float x = A.gx + ux * s, y = A.gy + uy * s;
+                if (x < l || y < t || x > l + w || y > t + h) continue;
+                boolean inBall = false;
+                for (Ball b : balls) if (Math.hypot(b.x - x, b.y - y) < R * 1.15f) { inBall = true; break; }
+                if (inBall) continue;
+                n++;
+                // เส้นบาง: กลางขาว สองข้างไม่ขาว
+                if (whiteNear(px, x, y, -uy, ux, 1.5f) && !lineWhite(px.rgb(Math.round(x - uy * 7), Math.round(y + ux * 7)))
+                        && !lineWhite(px.rgb(Math.round(x + uy * 7), Math.round(y - ux * 7)))) c++;
+            }
+            if (n < 4) continue;
+            float f = c / (float) n;
+            if (f > bestW) { bestW = f; A.ox = ux; A.oy = uy; }
+        }
+        if (bestW < 0.7f) A.ox = Float.NaN;
+        return A;
+    }
+
+    /** ต่อเส้นจากที่เกมวาด: ลูกเป้าวิ่งตามแนวศูนย์กลาง (เด้งราง), ลูกขาวเบี่ยงตามแนวสัมผัส หรือเด้งรางถ้าไม่โดนลูก */
+    public static Trace traceGame(Aim A, List<Ball> balls, float l, float t, float w, float h) {
+        Trace tr = new Trace();
+        Ball cue = A.cue;
+        float R = cue.d / 2, L = Math.max(w, h);
+        tr.cuePath.add(new float[]{cue.x, cue.y});
+        tr.cuePath.add(new float[]{A.gx, A.gy});
+        tr.gx = A.gx; tr.gy = A.gy;
+        // วงเล็งที่ถูกอ่านเป็นลูก: ตัดทิ้ง
+        List<Ball> bl = new ArrayList<>();
+        for (Ball b : balls) if (b == cue || Math.hypot(b.x - A.gx, b.y - A.gy) > R * 1.2f) bl.add(b);
+        balls = bl;
+        // ลูกเป้า: ลูกที่ห่างจากวง ≈ 2R ข้างหน้า; ไม่เจอแต่เกมวาดทิศลูกเป้า = ใช้ตำแหน่งจากทิศนั้น
+        Ball obj = null;
+        float bestErr = R * 0.5f;
+        for (Ball b : balls) {
+            if (b == cue) continue;
+            float vx = b.x - A.gx, vy = b.y - A.gy;
+            if (vx * A.dx + vy * A.dy <= 0) continue;
+            float err = Math.abs((float) Math.hypot(vx, vy) - 2 * R);
+            if (err < bestErr) { bestErr = err; obj = b; }
+        }
+        if (obj != null && !Float.isNaN(A.ox)) {
+            float vx = obj.x - A.gx, vy = obj.y - A.gy, vl = (float) Math.hypot(vx, vy);
+            if ((vx * A.ox + vy * A.oy) / vl < 0.94f) A.ox = Float.NaN;   // เส้นที่เจอไม่ตรงกับลูกเป้า = อ่านผิด
+        }
+        float nx, ny;
+        if (!Float.isNaN(A.ox)) {
+            nx = A.ox; ny = A.oy;     // ทิศที่เกมวาดเอง = แม่นสุด
+            if (obj == null) {
+                obj = new Ball();
+                obj.x = A.gx + nx * 2 * R; obj.y = A.gy + ny * 2 * R; obj.d = 2 * R; obj.rgb = 0x808080; obj.name = "เป้า";
+            }
+        } else if (obj != null) {
+            nx = obj.x - A.gx; ny = obj.y - A.gy;
+            float nl = (float) Math.hypot(nx, ny);
+            nx /= nl; ny /= nl;
+        } else {
+            // ไม่โดนลูก: วงอยู่ที่ราง -> ลูกขาวเด้งราง
+            Ball cg = new Ball();
+            cg.x = A.gx; cg.y = A.gy; cg.d = 2 * R; cg.cue = true;
+            float dx = A.dx, dy = A.dy;
+            float dl = A.gx - (l + R), dr = (l + w - R) - A.gx, dt = A.gy - (t + R), db = (t + h - R) - A.gy;
+            float m = Math.min(Math.min(dl, dr), Math.min(dt, db));
+            if (m > R * 0.8f) return tr;   // ไม่รู้ว่าชนอะไร: แสดงแค่ถึงวง
+            if (m == dl || m == dr) dx = -dx; else dy = -dy;
+            List<Ball> others = new ArrayList<>();
+            for (Ball b : balls) if (b != cue) others.add(b);
+            List<float[]> ap = new ArrayList<>();
+            int[] pk = {-1};
+            Ball hit = run(A.gx, A.gy, dx, dy, cg, others, l, t, w, h, L * 1.5f, ap, pk);
+            for (int i = 1; i < ap.size(); i++) tr.cuePath.add(ap.get(i));
+            tr.cuePocket = pk[0];
+            tr.hit = null;
+            if (hit != null) tr.cueSecond = hit;
+            return tr;
+        }
+        tr.hit = obj;
+        Ball objR = new Ball();
+        objR.x = obj.x; objR.y = obj.y; objR.d = 2 * R; objR.rgb = obj.rgb; objR.name = obj.name;
+        List<Ball> others = new ArrayList<>();
+        for (Ball b : balls) if (b != obj && b != cue) others.add(b);
+        int[] pk = {-1};
+        run(obj.x, obj.y, nx, ny, objR, others, l, t, w, h, L * 2f, tr.objPath, pk);
+        tr.objPocket = pk[0];
+        float dot = A.dx * nx + A.dy * ny;
+        float txv = A.dx - dot * nx, tyv = A.dy - dot * ny, tl = (float) Math.hypot(txv, tyv);
+        if (tl > 0.08f) {
+            Ball cg = new Ball();
+            cg.x = A.gx; cg.y = A.gy; cg.d = 2 * R; cg.cue = true;
+            List<Ball> cw = new ArrayList<>(others);
+            cw.add(objR);
+            int[] pk3 = {-1};
+            List<float[]> ap = new ArrayList<>();
+            run(A.gx, A.gy, txv / tl, tyv / tl, cg, cw, l, t, w, h, L * 0.9f * tl, ap, pk3);
             for (int i = 1; i < ap.size(); i++) tr.cuePath.add(ap.get(i));
             if (pk3[0] >= 0) tr.cuePocket = pk3[0];
         }

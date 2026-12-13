@@ -284,89 +284,54 @@ public class CaptureService extends Service {
                 return ((buf.get(o) & 255) << 16) | ((buf.get(o + 1) & 255) << 8) | (buf.get(o + 2) & 255);
             };
             float[] ign = bubbleLp == null ? null : new float[]{bubbleLp.x, bubbleLp.y, bubbleLp.width, bubbleLp.height};
-            // ตำแหน่งลูกอ่านทุก 3 เฟรม (ลูกนิ่งตอนเล็ง) ส่วนทิศเล็งอ่านทุกเฟรม
+            // ตำแหน่งลูกอ่านทุก 3 เฟรม (ลูกนิ่งตอนเล็ง) ส่วนเส้นเล็งอ่านทุกเฟรม
             if (poolBalls == null || ++poolFrame % 3 == 0) {
+                float r0 = PoolVision.knownR;
                 poolBalls = PoolVision.balls(P, pl, pt, pw, ph, ign);
-                // ตอนเปิดเกม (ลูกกองรวม + ลูกขาวเดี่ยว): จำขนาดลูกจริงและสีลูกขาว ใช้ทั้งเกม
-                if (poolLearnPending || PoolVision.knownR <= 0) {
-                    PoolVision.Ball c0 = PoolVision.learnFromBreak(poolBalls);
-                    if (c0 != null) {
+                // ขนาดลูกที่วัดได้ครั้งแรก (หลังกดรี) จำไว้ใช้ทั้งเกม
+                if (PoolVision.knownR > 0 && Math.abs(PoolVision.knownR - r0) > 0.01f) {
+                    sp.edit().putFloat(orient + "pool_r", PoolVision.knownR / sw).apply();
+                    if (poolLearnPending) {
                         poolLearnPending = false;
-                        sp.edit().putFloat(orient + "pool_r", PoolVision.knownR / sw).putInt("pool_cue", PoolVision.knownCue).apply();
-                        lastCue = c0;
-                        lastCueAt = System.currentTimeMillis();
-                        post(null, "จำลูกขาวและขนาดลูกจากตอนเปิดเกมแล้ว");
-                        poolBalls = PoolVision.balls(P, pl, pt, pw, ph, ign);
+                        post(null, "จำขนาดลูกแล้ว · ลากไม้คิวเพื่อเล็ง");
                     }
                 }
             }
             List<PoolVision.Ball> balls = poolBalls;
             final List<PoolVision.Ball> seenCopy = new java.util.ArrayList<>(balls);
-            ui.post(() -> overlay.setPoolSeen(seenCopy));
-            // ลูกขาว = ลูกสีจางที่มีไม้คิว/เส้นเล็งของเกมยื่นออกมา (ตอนเล็งเท่านั้น)
-            float[] dir = new float[2];
-            PoolVision.Ball cue = null;
-            // ลูกขาวไม่ขยับระหว่างเล็ง: ถ้ายังอยู่ที่เดิม ใช้เลย (เร็วกว่าลองทุกลูก ทำให้เส้นตามไม้ทัน)
-            if (lastCue != null && System.currentTimeMillis() - lastCueAt < 1500) {
-                for (PoolVision.Ball b : balls) {
-                    if (Math.hypot(b.x - lastCue.x, b.y - lastCue.y) < b.d * 0.4f) {
-                        float[] d = PoolVision.aim(P, b, balls, pl, pt, pw, ph);
-                        if (d != null) {
-                            for (PoolVision.Ball o : balls) o.cue = false;
-                            b.cue = true;
-                            b.name = "ขาว";
-                            cue = b;
-                            dir = d;
-                        }
-                        break;
-                    }
-                }
-            }
-            if (cue == null) cue = PoolVision.pickCue(P, balls, pl, pt, pw, ph, dir);
+            // อ่านเส้นเล็งสีขาวของเกม: ลูกขาว ทิศ และวงเล็ง (จุดชน) — เส้นของเราแค่ "ต่อ" จากที่เกมวาด
+            PoolVision.Aim aim = PoolVision.gameAim(P, balls, pl, pt, pw, ph, lastCue);
             long now = System.currentTimeMillis();
-            if (cue != null) { lastCue = cue; lastCueAt = now; }
-            final PoolVision.Ball cueF = cue;
-            final List<PoolVision.Ball> ballsF = balls;
+            for (PoolVision.Ball b : balls) b.cue = false;
+            if (aim != null) { aim.cue.cue = true; lastCue = aim.cue; lastCueAt = now; }
+            ui.post(() -> overlay.setPoolSeen(seenCopy));
             if (sp.getInt("poolStyle", 0) == 1) {
-                if (cue == null) {   // แบบแนะนำช็อต: ไม่ได้เล็งอยู่ ใช้ลูกสีจางที่สุด
-                    for (PoolVision.Ball b : balls) if (lastCue != null && Math.hypot(b.x - lastCue.x, b.y - lastCue.y) < b.d * 0.6f) { b.cue = true; cue = b; }
+                PoolVision.Ball cue = aim != null ? aim.cue : null;
+                if (cue == null) {   // แบบแนะนำช็อต: ไม่ได้เล็งอยู่ ใช้ลูกที่ขาวที่สุด
+                    for (PoolVision.Ball b : balls) if (b.whiteFrac >= 0.75f && (cue == null || b.whiteFrac > cue.whiteFrac)) cue = b;
+                    if (cue != null) cue.cue = true;
                 }
                 poolSuggest(balls, cue);
                 return;
             }
-            if (cue == null) {
-                PoolVision.ignoreSegs = new java.util.ArrayList<>();
+            if (aim == null) {
+                final int nb = balls.size();
                 ui.post(() -> overlay.setTrace(pl, pt, pw, ph, null, null,
-                        "ลากไม้คิวเพื่อเล็ง (อ่านได้ " + ballsF.size() + " ลูก)"));
+                        "ลากไม้คิวเพื่อเล็ง (เห็น " + nb + " ลูก)"));
                 return;
             }
-            // ใช้วงเล็งของเกมเป็นจุดชน (ตรงกับฟิสิกส์ของเกม) แล้วต่อเส้นให้ยาว; ไม่เจอวงค่อยคำนวณเอง
-            float[] ghost = PoolVision.findGhost(P, cue, dir, pl, pt, pw, ph);
-            PoolVision.Trace tr;
-            if (ghost != null) {
-                tr = PoolVision.traceFromGhost(cue, ghost, balls, pl, pt, pw, ph);
-                // วงเล็งของเกมมีขนาดเท่าลูกพอดี: จำไว้เป็นขนาดลูกจริง
-                float rNew = PoolVision.knownR <= 0 ? ghost[2] : PoolVision.knownR * 0.8f + ghost[2] * 0.2f;
-                float sh2 = Math.min(pw, ph);
-                if (rNew >= sh2 / 60f && rNew <= sh2 / 20f && Math.abs(rNew - PoolVision.knownR) > 0.5f) {
-                    PoolVision.knownR = rNew;
-                    sp.edit().putFloat(orient + "pool_r", rNew / sw).apply();
-                }
-            } else {
-                tr = PoolVision.trace(cue, dir, balls, pl, pt, pw, ph);
-            }
-            // จำเส้นที่จะวาด เพื่อเฟรมถัดไปจะได้ไม่อ่านเส้นของเราเองเป็นของในเกม
-            List<float[]> segs = new java.util.ArrayList<>();
-            for (List<float[]> path : java.util.Arrays.asList(tr.cuePath, tr.objPath))
-                for (int i = 1; i < path.size(); i++) segs.add(new float[]{path.get(i - 1)[0], path.get(i - 1)[1], path.get(i)[0], path.get(i)[1]});
-            PoolVision.ignoreSegs = segs;
+            PoolVision.Trace tr = PoolVision.traceGame(aim, balls, pl, pt, pw, ph);
             String text;
-            if (tr.hit == null) text = tr.cuePocket >= 0 ? "ลูกขาวลงหลุม! (ฟาวล์)" : "ไม่โดนลูกไหน";
-            else {
+            if (tr.hit == null) {
+                if (tr.cuePocket >= 0) text = "ลูกขาวลงหลุม! (ฟาวล์)";
+                else if (tr.cueSecond != null) text = "เด้งรางแล้วชนลูก" + tr.cueSecond.name;
+                else text = aim.ring ? "ไม่โดนลูกไหน" : "เล็งอยู่";
+            } else {
                 text = "ชนลูก" + tr.hit.name + (tr.objPocket >= 0 ? " → ลงหลุม" + PoolVision.POCKETS[tr.objPocket] + " ✓" : " → ไม่ลง");
                 if (tr.cuePocket >= 0) text += " · ลูกขาวตามลง!";
             }
             final String tx = text;
+            final PoolVision.Ball cueF = aim.cue;
             ui.post(() -> overlay.setTrace(pl, pt, pw, ph, tr, cueF, tx));
         } finally {
             img.close();

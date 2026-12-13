@@ -117,31 +117,27 @@ public class OverlayView extends View {
             Paint dp2 = new Paint(Paint.ANTI_ALIAS_FLAG);
             for (PoolVision.Ball b : ps) {
                 float off = b.d * 0.62f;
-                dp2.setColor(b.cue ? 0xFFFFFFFF : 0xFF80FF00);
-                cv.drawCircle(b.x + off * 0.7f, b.y - off * 0.7f, 3.5f * dp, dp2);   // จุดมุมขวาบนของลูก
+                dp2.setColor(b.cue ? 0xFFFF00FF : 0xFF80FF00);
+                cv.drawCircle(b.x + off * 0.7f, b.y - off * 0.7f, 3f * dp, dp2);   // จุดมุมขวาบนของลูก (นอกตัวลูก)
             }
         }
         if (trace != null && cueBall != null) {
-            // สีเฉพาะของแอพ (ฟ้าสด/ชมพูสด) เพื่อไม่ให้แอพอ่านเส้นตัวเองเป็นเส้นของเกม
-            float skip = cueBall.d * 0.62f;
-            poly(cv, trace.cuePath, 0xFF80FF00, skip);
-            poly(cv, trace.objPath, 0xFFFF00FF, skip);
+            // ไม่ทับเส้นของเกม: เส้นลูกขาว→วงเล็ง และเส้นสั้นๆ ที่เกมวาดต่อจากจุดชน เกมวาดอยู่แล้ว เราต่อจากปลายเส้นนั้น
+            float R = cueBall.d / 2f;
+            java.util.List<float[]> cp = trace.cuePath;
+            if (cp.size() > 2) poly(cv, cp.subList(1, cp.size()), 0xFF80FF00, trace.hit != null ? R * 2.6f : R * 0.2f);
+            poly(cv, trace.objPath, 0xFFFF00FF, R * 2.6f);
             Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
             ring.setStyle(Paint.Style.STROKE);
-            ring.setStrokeWidth(2f * dp);
-            if (trace.hit != null) {
-                ring.setColor(0xFF80FF00);
-                cv.drawCircle(trace.gx, trace.gy, cueBall.d / 2f, ring);
-            }
             if (trace.objPocket >= 0 && !trace.objPath.isEmpty()) {
                 float[] q = trace.objPath.get(trace.objPath.size() - 1);
-                ring.setColor(0xFF2BD66B);
+                ring.setColor(0xFF80FF00);
                 ring.setStrokeWidth(4f * dp);
                 cv.drawCircle(q[0], q[1], cueBall.d * 0.9f, ring);
             }
             if (trace.cuePocket >= 0 && !trace.cuePath.isEmpty()) {
                 float[] q = trace.cuePath.get(trace.cuePath.size() - 1);
-                ring.setColor(0xFFFF3B30);
+                ring.setColor(0xFFFF00FF);
                 ring.setStrokeWidth(4f * dp);
                 cv.drawCircle(q[0], q[1], cueBall.d * 0.9f, ring);
             }
