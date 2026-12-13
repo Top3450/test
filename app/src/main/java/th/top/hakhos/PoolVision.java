@@ -1089,7 +1089,8 @@ public final class PoolVision {
             int wv = whiteNear3(px, x, y, -dy, dx, half);
             if (wv == 2) continue;
             if (wv == 1) { last = s; gap = 0; }
-            else if (last < 0 ? s - s0 > 8 : ++gap > 2) break;
+            // ช่องว่างสั้นๆ (เส้นของแอพตัดผ่าน ขอบเบลอ) ยอมได้ เมื่อเส้นยาวพอแล้ว
+            else if (last < 0 ? s - s0 > 8 : ++gap > (last - s0 > R * 2 ? 5 : 2)) break;
         }
         return last < 0 ? 0 : last - s0;
     }

@@ -125,7 +125,7 @@ public class OverlayView extends View {
             // ไม่ทับเส้นของเกม: เส้นลูกขาว→วงเล็ง และเส้นสั้นๆ ที่เกมวาดต่อจากจุดชน เกมวาดอยู่แล้ว เราต่อจากปลายเส้นนั้น
             float R = cueBall.d / 2f;
             java.util.List<float[]> cp = trace.cuePath;
-            if (cp.size() > 2) poly(cv, cp.subList(1, cp.size()), 0xFF80FF00, trace.hit != null ? R * 2.6f : R * 0.2f);
+            if (cp.size() > 2) poly(cv, cp.subList(1, cp.size()), 0xFF80FF00, trace.hit != null ? R * 2.6f : R * 1.4f);
             poly(cv, trace.objPath, 0xFFFF00FF, R * 2.6f);
             // ลูกที่ถูกชนต่อ: เส้นชมพูเส้นบาง เริ่มนอกตัวลูก
             for (int ci = 0; ci < trace.chain.size(); ci++) {

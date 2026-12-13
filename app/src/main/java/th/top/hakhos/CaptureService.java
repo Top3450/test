@@ -418,6 +418,14 @@ public class CaptureService extends Service {
             }
             for (PoolVision.Ball b : balls) b.cue = false;
             if (aim != null) { aim.cue.cue = true; lastCue = aim.cue; lastCueAt = now; }
+            if (aim != null) {
+                // ลูกปลอมที่จริงคือวงเล็งของเกม: ไม่วาดจุด (จุดจะไปทับวงเล็ง ทำให้เฟรมถัดไปหาวงไม่เจอ)
+                float rr = aim.cue.d / 2 * 1.3f;
+                for (int i = seenCopy.size() - 1; i >= 0; i--) {
+                    PoolVision.Ball b = seenCopy.get(i);
+                    if (b != aim.cue && Math.hypot(b.x - aim.gx, b.y - aim.gy) < rr) seenCopy.remove(i);
+                }
+            }
             ui.post(() -> overlay.setPoolSeen(seenCopy));
             if (sp.getInt("poolStyle", 0) == 1) {
                 PoolVision.Ball cue = aim != null ? aim.cue : null;
