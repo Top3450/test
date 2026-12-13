@@ -233,8 +233,8 @@ public final class Engine {
     public static final int NF = 25;
     // น้ำหนักหน่วย 1/4 ของ 1% หมาก (หมาก = 400)
     // จูนจาก 1,083,630 ตำแหน่งในเกมเล่นกับตัวเอง 30,000 เกม: ชนะชุดเดิม 58% (300 เกม ลึก 5)
-    public static final int[] DEFAULT_W = {400, 745, 64, 36, 40, 57, 158, 178, -2, 208, 171, 201, 54, -74,
-            91, 17, -4, -70, 345, -13, 26, -2, -21, 260, -32};
+    public static final int[] DEFAULT_W = {400, 755, 41, 11, 17, 35, 127, 172, -31, 165, 138, 187, 65, -47,
+            85, 11, 13, -78, 302, 5, 29, -2, -8, 274, -25};   // เทรนเพิ่ม 10,000 เกมไม่ซ้ำ (เปิดเกมสุ่ม 10 ตา) + ตำแหน่งเดิม 1.08 ล้าน
     public int[] w = DEFAULT_W.clone();
     public static volatile EgDb db;
     private final int[] fbuf = new int[NF];
