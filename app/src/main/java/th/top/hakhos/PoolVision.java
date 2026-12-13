@@ -669,7 +669,10 @@ public final class PoolVision {
         public Ball hit;
         public int cuePocket = -1, objPocket = -1;
         public float gx, gy;
-        public Ball cueSecond;      // ไม่โดนลูกแรก แต่เด้งรางแล้วไปโดนลูกนี้
+        public Ball cueSecond;      // ลูกขาวไปชนต่อ (หลังเด้งราง/หลังชนลูกแรก)
+        public final List<List<float[]>> chain = new ArrayList<>();   // ลูกที่ถูกชนต่อ วิ่งไปไหน
+        public final List<Ball> chainBalls = new ArrayList<>();
+        public final List<Integer> chainPockets = new ArrayList<>();
     }
 
     private static float[][] pockets(float l, float t, float w, float h) {
@@ -686,6 +689,10 @@ public final class PoolVision {
                             float maxLen, List<float[]> path, int[] pocketOut) {
         float D = self.d, r = D / 2;
         float minX = l + r, maxX = l + w - r, minY = t + r, maxY = t + h - r;
+        if (!Float.isNaN(wMinX) && Math.abs(wMinX - minX) < r * 0.6f) minX = wMinX;
+        if (!Float.isNaN(wMaxX) && Math.abs(wMaxX - maxX) < r * 0.6f) maxX = wMaxX;
+        if (!Float.isNaN(wMinY) && Math.abs(wMinY - minY) < r * 0.6f) minY = wMinY;
+        if (!Float.isNaN(wMaxY) && Math.abs(wMaxY - maxY) < r * 0.6f) maxY = wMaxY;
         float[][] P = pockets(l, t, w, h);
         path.add(new float[]{x, y});
         float left = maxLen;
@@ -885,6 +892,8 @@ public final class PoolVision {
         public boolean ring;        // เจอวงเล็งจริง
         public float ox = Float.NaN, oy;   // ทิศลูกเป้าที่เกมวาด (ถ้าเจอ)
         public float len;           // ความยาวเส้น
+        public float objLen;        // ความยาวเส้นลูกเป้าที่ฟิตได้
+        BoardReader.Pixels px;      // ภาพเฟรมนี้ (ไว้ฟิตเส้นสั้นของเกมตอนคำนวณทาง)
     }
 
     /** สีผ้าโดยรวม {hue, sat}: มัธยฐานจากตารางจุดทั่วโต๊ะ */
@@ -972,6 +981,7 @@ public final class PoolVision {
         // ปรับทิศละเอียด: กึ่งกลางเส้นทีละช่วง แล้วหาเส้นตรงที่พอดีสุด (PCA)
         float dx = (float) Math.cos(bestA), dy = (float) Math.sin(bestA);
         float maxLen = Math.max(w, h) * 1.3f;
+        float lx = cue.x, ly = cue.y;     // จุดหนึ่งบนเส้นเล็งจริง (เส้นของเกมผ่านศูนย์กลางลูกขาวจริง)
         for (int pass = 0; pass < 2; pass++) {
             float run = whiteRun(px, cue.x, cue.y, dx, dy, R, maxLen, pass == 0 ? 3f : 2f, l, t, w, h);
             List<float[]> pts = new ArrayList<>();
@@ -995,10 +1005,16 @@ public final class PoolVision {
             if (fx * dx + fy * dy < 0) { fx = -fx; fy = -fy; }
             if (fx * dx + fy * dy < 0.995f) break;   // เพี้ยนเกิน: ใช้ทิศหยาบ
             dx = fx; dy = fy;
+            lx = (float) mx; ly = (float) my;
         }
+        // ศูนย์กลางลูกขาวที่อ่านได้อาจเหลื่อมไม่กี่พิกเซล: ยึดเส้นของเกมแทน (ฉายลงบนเส้น)
+        float cpj = (cue.x - lx) * dx + (cue.y - ly) * dy;
+        float bx0 = lx + dx * cpj, by0 = ly + dy * cpj;
+        if (Math.hypot(bx0 - cue.x, by0 - cue.y) < R * 0.4f) { cue.x = bx0; cue.y = by0; }
         float run = whiteRun(px, cue.x, cue.y, dx, dy, R, maxLen, 3f, l, t, w, h);
         float ex = cue.x + dx * (R * 1.08f + run), ey = cue.y + dy * (R * 1.08f + run);
         Aim A = new Aim();
+        A.px = px;
         A.cue = cue;
         A.dx = dx; A.dy = dy;
         A.len = run;
@@ -1061,7 +1077,58 @@ public final class PoolVision {
             if (f > bestW) { bestW = f; A.ox = ux; A.oy = uy; }
         }
         if (bestW < 0.7f) A.ox = Float.NaN;
+        // ทิศละเอียด: ฟิตเส้นสั้นของเกมทั้งเส้น โดยยึดจุดศูนย์กลางวงเล็งเป็นจุดหมุน (คานยาว = มุมแม่น)
+        if (!Float.isNaN(A.ox)) {
+            float[] f = fitFrom(px, A.gx, A.gy, A.ox, A.oy, R * 3.15f, R * 9f, balls, R, l, t, w, h);
+            if (f != null) { A.ox = f[0]; A.oy = f[1]; A.objLen = f[2]; }
+        }
         return A;
+    }
+
+    /**
+     * ฟิตเส้นขาวที่ออกจากจุด (ax,ay) ไปทางประมาณ (ux,uy) ช่วงระยะ [s0,s1]: เส้นตรงที่ผ่าน (ax,ay) พอดีที่สุด
+     * คืน {ux, uy, ความยาวที่เห็น} หรือ null
+     */
+    private static float[] fitFrom(BoardReader.Pixels px, float ax, float ay, float ux, float uy, float s0, float s1,
+                                   List<Ball> balls, float R, float l, float t, float w, float h) {
+        double sxx = 0, sxy = 0, syy = 0;
+        int n = 0, miss = 0;
+        float last = 0;
+        for (float s = s0; s <= s1; s += 1.5f) {
+            float x = ax + ux * s, y = ay + uy * s;
+            if (x < l || y < t || x > l + w || y > t + h) break;
+            boolean inBall = false;
+            for (Ball b : balls) if (Math.hypot(b.x - x, b.y - y) < R * 1.4f) { inBall = true; break; }   // รวมวงไฮไลต์รอบลูก
+            if (inBall) { if (n > 0) break; else continue; }
+            float so = 0;
+            int c = 0;
+            for (float o = -6; o <= 6.01f; o += 1f) {
+                if (lineWhite(px.rgb(Math.round(x - uy * o), Math.round(y + ux * o)))) { so += o; c++; }
+            }
+            if (c < 2 || c > 10) { if (n > 0 && ++miss > 3) break; continue; }
+            miss = 0;
+            float cx = x - uy * so / c - ax, cy = y + ux * so / c - ay;
+            sxx += cx * cx; sxy += cx * cy; syy += cy * cy;
+            n++;
+            last = s;
+        }
+        if (n < 6) return null;
+        double th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+        float fx = (float) Math.cos(th), fy = (float) Math.sin(th);
+        if (fx * ux + fy * uy < 0) { fx = -fx; fy = -fy; }
+        if (fx * ux + fy * uy < 0.9994f) return null;   // ห่างจากทิศหยาบเกิน 2° = อ่านผิด
+        return new float[]{fx, fy, last};
+    }
+
+    /* ---------- รางที่เรียนจากเกม: วงเล็งชนรางตรงไหน = ขอบที่ศูนย์กลางลูกไปได้จริง ---------- */
+    private static float wMinX = Float.NaN, wMaxX = Float.NaN, wMinY = Float.NaN, wMaxY = Float.NaN;
+
+    public static void resetWalls() {
+        wMinX = wMaxX = wMinY = wMaxY = Float.NaN;
+    }
+
+    private static float learn(float old, float v) {
+        return Float.isNaN(old) ? v : old * 0.7f + v * 0.3f;
     }
 
     /** ต่อเส้นจากที่เกมวาด: ลูกเป้าวิ่งตามแนวศูนย์กลาง (เด้งราง), ลูกขาวเบี่ยงตามแนวสัมผัส หรือเด้งรางถ้าไม่โดนลูก */
@@ -1109,6 +1176,12 @@ public final class PoolVision {
             float dl = A.gx - (l + R), dr = (l + w - R) - A.gx, dt = A.gy - (t + R), db = (t + h - R) - A.gy;
             float m = Math.min(Math.min(dl, dr), Math.min(dt, db));
             if (m > R * 0.8f) return tr;   // ไม่รู้ว่าชนอะไร: แสดงแค่ถึงวง
+            if (A.ring && Math.abs(m) < R * 0.6f) {     // เรียนตำแหน่งรางจริงจากวงเล็งของเกม
+                if (m == dl) wMinX = learn(wMinX, A.gx);
+                else if (m == dr) wMaxX = learn(wMaxX, A.gx);
+                else if (m == dt) wMinY = learn(wMinY, A.gy);
+                else wMaxY = learn(wMaxY, A.gy);
+            }
             if (m == dl || m == dr) dx = -dx; else dy = -dy;
             List<Ball> others = new ArrayList<>();
             for (Ball b : balls) if (b != cue) others.add(b);
@@ -1122,13 +1195,30 @@ public final class PoolVision {
             return tr;
         }
         tr.hit = obj;
+        // เส้นสั้นของเกมที่บอกทิศลูกขาวหลังชน (ตั้งฉากกับลูกเป้า): ถ้าเห็น ใช้ช่วยปรับทิศให้แม่นขึ้น
+        float dot0 = A.dx * nx + A.dy * ny;
+        float t0x = A.dx - dot0 * nx, t0y = A.dy - dot0 * ny, t0l = (float) Math.hypot(t0x, t0y);
+        if (t0l > 0.15f && A.px != null) {
+            List<Ball> nb = new ArrayList<>(balls);
+            nb.remove(cue);
+            float[] tf = fitFrom(A.px, A.gx, A.gy, t0x / t0l, t0y / t0l, R * 1.3f, R * 7f, nb, R, l, t, w, h);
+            if (tf != null) {
+                // ทิศลูกเป้า = ตั้งฉากกับเส้นลูกขาว (ฝั่งเดียวกับเดิม) — เฉลี่ยกับที่อ่านได้ ถ่วงตามความยาวเส้น
+                float px1 = -tf[1], py1 = tf[0];
+                if (px1 * nx + py1 * ny < 0) { px1 = -px1; py1 = -py1; }
+                float wo = Float.isNaN(A.ox) ? 0.3f : Math.max(0.3f, A.objLen / R), wt = tf[2] / R;
+                float mx = nx * wo + px1 * wt, my = ny * wo + py1 * wt, ml = (float) Math.hypot(mx, my);
+                if (ml > 0 && (mx * nx + my * ny) / ml > 0.996f) { nx = mx / ml; ny = my / ml; }
+            }
+        }
         Ball objR = new Ball();
         objR.x = obj.x; objR.y = obj.y; objR.d = 2 * R; objR.rgb = obj.rgb; objR.name = obj.name;
         List<Ball> others = new ArrayList<>();
         for (Ball b : balls) if (b != obj && b != cue) others.add(b);
         int[] pk = {-1};
-        run(obj.x, obj.y, nx, ny, objR, others, l, t, w, h, L * 2f, tr.objPath, pk);
+        Ball b2 = run(obj.x, obj.y, nx, ny, objR, others, l, t, w, h, L * 2f, tr.objPath, pk);
         tr.objPocket = pk[0];
+        if (b2 != null) chain(tr, b2, tr.objPath.get(tr.objPath.size() - 1), objR, others, R, l, t, w, h, L);
         float dot = A.dx * nx + A.dy * ny;
         float txv = A.dx - dot * nx, tyv = A.dy - dot * ny, tl = (float) Math.hypot(txv, tyv);
         if (tl > 0.08f) {
@@ -1138,11 +1228,32 @@ public final class PoolVision {
             cw.add(objR);
             int[] pk3 = {-1};
             List<float[]> ap = new ArrayList<>();
-            run(A.gx, A.gy, txv / tl, tyv / tl, cg, cw, l, t, w, h, L * 0.9f * tl, ap, pk3);
+            Ball c2 = run(A.gx, A.gy, txv / tl, tyv / tl, cg, cw, l, t, w, h, L * 0.9f * tl, ap, pk3);
             for (int i = 1; i < ap.size(); i++) tr.cuePath.add(ap.get(i));
             if (pk3[0] >= 0) tr.cuePocket = pk3[0];
+            if (c2 != null && c2 != objR) {
+                tr.cueSecond = c2;
+                chain(tr, c2, ap.get(ap.size() - 1), cg, cw, R, l, t, w, h, L);
+            }
         }
         return tr;
+    }
+
+    /** ลูกที่ถูกชนต่อ: วิ่งตามแนวศูนย์กลางจากจุดชน (ทอดต่ออีกหนึ่งทอด) */
+    private static void chain(Trace tr, Ball b, float[] contact, Ball hitter, List<Ball> pool, float R,
+                              float l, float t, float w, float h, float L) {
+        float vx = b.x - contact[0], vy = b.y - contact[1], vl = (float) Math.hypot(vx, vy);
+        if (vl < 1) return;
+        Ball bb = new Ball();
+        bb.x = b.x; bb.y = b.y; bb.d = 2 * R; bb.name = b.name; bb.rgb = b.rgb;
+        List<Ball> o2 = new ArrayList<>();
+        for (Ball q : pool) if (q != b && q != hitter) o2.add(q);
+        List<float[]> p2 = new ArrayList<>();
+        int[] pk = {-1};
+        run(b.x, b.y, vx / vl, vy / vl, bb, o2, l, t, w, h, L * 1.2f, p2, pk);
+        tr.chain.add(p2);
+        tr.chainBalls.add(b);
+        tr.chainPockets.add(pk[0]);
     }
 
     /* ---------------- คำนวณช็อต ---------------- */

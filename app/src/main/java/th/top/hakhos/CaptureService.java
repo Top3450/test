@@ -242,6 +242,8 @@ public class CaptureService extends Service {
     private void resetPoolMemory() {
         PoolVision.knownR = 0f;
         PoolVision.knownCue = -1;
+        PoolVision.resetWalls();
+        lastAim = null;
         lastCue = null;
         lastCueAt = 0;
         poolBalls = null;
@@ -253,6 +255,7 @@ public class CaptureService extends Service {
 
     private int poolTicks;
     private int poolEmpty;
+    private PoolVision.Aim lastAim;
     private long lastReframe;
 
     private void poolTick() {
@@ -325,12 +328,17 @@ public class CaptureService extends Service {
                 return;
             }
             if (aim == null) {
+                lastAim = null;
                 final int nb = balls.size();
                 ui.post(() -> overlay.setTrace(pl, pt, pw, ph, null, null,
                         nb == 0 ? "ไม่เห็นลูก · แตะ ⌖ ตอนเห็นโต๊ะเต็มจอ (" + PoolVision.lastInfo + ")"
                                 : "ลากไม้คิวเพื่อเล็ง (เห็น " + nb + " ลูก)"));
                 return;
             }
+            // เส้นนิ่ง: ถ้าเล็งแทบไม่ขยับ (<0.1°, จุดชนขยับ <1px) ไม่ต้องวาดใหม่ กันเส้นสั่น
+            if (lastAim != null && Math.abs(aim.dx * lastAim.dy - aim.dy * lastAim.dx) < 0.0017f
+                    && Math.hypot(aim.gx - lastAim.gx, aim.gy - lastAim.gy) < 1f && poolFrame % 3 != 0) return;
+            lastAim = aim;
             PoolVision.Trace tr = PoolVision.traceGame(aim, balls, pl, pt, pw, ph);
             String text;
             if (tr.hit == null) {
@@ -339,6 +347,8 @@ public class CaptureService extends Service {
                 else text = aim.ring ? "ไม่โดนลูกไหน" : "เล็งอยู่";
             } else {
                 text = "ชนลูก" + tr.hit.name + (tr.objPocket >= 0 ? " → ลงหลุม" + PoolVision.POCKETS[tr.objPocket] + " ✓" : " → ไม่ลง");
+                for (int ci = 0; ci < tr.chainBalls.size(); ci++)
+                    if (tr.chainPockets.get(ci) >= 0) text += " · ลูก" + tr.chainBalls.get(ci).name + "ลงด้วย";
                 if (tr.cuePocket >= 0) text += " · ลูกขาวตามลง!";
             }
             final String tx = text;
