@@ -273,6 +273,8 @@ public class CaptureService extends Service {
             // ตำแหน่งลูกอ่านทุก 3 เฟรม (ลูกนิ่งตอนเล็ง) ส่วนทิศเล็งอ่านทุกเฟรม
             if (poolBalls == null || ++poolFrame % 3 == 0) poolBalls = PoolVision.balls(P, pl, pt, pw, ph, ign);
             List<PoolVision.Ball> balls = poolBalls;
+            final List<PoolVision.Ball> seenCopy = new java.util.ArrayList<>(balls);
+            ui.post(() -> overlay.setPoolSeen(seenCopy));
             // ลูกขาว = ลูกสีจางที่มีไม้คิว/เส้นเล็งของเกมยื่นออกมา (ตอนเล็งเท่านั้น)
             float[] dir = new float[2];
             PoolVision.Ball cue = null;

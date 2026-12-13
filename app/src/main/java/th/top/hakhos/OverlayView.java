@@ -74,6 +74,13 @@ public class OverlayView extends View {
 
     private PoolVision.Trace trace;
 
+    private java.util.List<PoolVision.Ball> poolSeen;
+
+    /** ลูกที่แอพอ่านได้ (วาดจุดเล็กเยื้องออกนอกลูก ไว้ดูว่าแอพเห็นลูกตรงไหน) */
+    public void setPoolSeen(java.util.List<PoolVision.Ball> balls) {
+        poolSeen = balls;
+    }
+
     public void setTrace(float l, float t, float w, float h, PoolVision.Trace tr, PoolVision.Ball cue, String text) {
         poolMode = true;
         tl = l; tt = t; tw = w; th = h;
@@ -105,6 +112,15 @@ public class OverlayView extends View {
     }
 
     private void drawPool(Canvas cv) {
+        java.util.List<PoolVision.Ball> ps = poolSeen;
+        if (ps != null) {
+            Paint dp2 = new Paint(Paint.ANTI_ALIAS_FLAG);
+            for (PoolVision.Ball b : ps) {
+                float off = b.d * 0.62f;
+                dp2.setColor(b.cue ? 0xFFFFFFFF : 0xFF80FF00);
+                cv.drawCircle(b.x + off * 0.7f, b.y - off * 0.7f, 3.5f * dp, dp2);   // จุดมุมขวาบนของลูก
+            }
+        }
         if (trace != null && cueBall != null) {
             // สีเฉพาะของแอพ (ฟ้าสด/ชมพูสด) เพื่อไม่ให้แอพอ่านเส้นตัวเองเป็นเส้นของเกม
             float skip = cueBall.d * 0.62f;
