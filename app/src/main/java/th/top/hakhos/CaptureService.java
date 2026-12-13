@@ -243,6 +243,11 @@ public class CaptureService extends Service {
         PoolVision.knownR = 0f;
         PoolVision.knownCue = -1;
         PoolVision.resetWalls();
+        PoolVision.resetMouths();
+        PoolPhysics.resetSpin();
+        mouthTry = 0;
+        shot = null;
+        observing = null;
         lastAim = null;
         lastCue = null;
         lastCueAt = 0;
@@ -252,6 +257,34 @@ public class CaptureService extends Service {
     }
     private PoolVision.Ball lastCue;
     private long lastCueAt;
+    // ---- ฟิสิกส์ที่เรียนจากช็อตจริง ----
+    private int mouthTry;
+    private PoolPhysics.Shot shot;        // ภาพรวมของช็อตที่กำลังเล็ง (อัปเดตทุกเฟรม)
+    private PoolPhysics.Shot observing;   // ช็อตที่แทงไปแล้ว กำลังดูลูกวิ่ง
+    private long shotSeenAt;
+    private final float[] prHist = new float[5];
+    private int prN;
+    private boolean physLoaded;
+
+    private void loadPhys() {
+        if (physLoaded) return;
+        physLoaded = true;
+        PoolPhysics.e = sp.getFloat("phys_e", 1f);
+        PoolPhysics.eN = sp.getInt("phys_eN", 0);
+        PoolPhysics.s0 = sp.getFloat("phys_s0", 0f);
+        PoolPhysics.sN = sp.getInt("phys_sN", 0);
+        PoolPhysics.K = sp.getFloat("phys_K", 0f) * sw;
+        PoolPhysics.kN = sp.getInt("phys_kN", 0);
+        float g = sp.getFloat("phys_gap", -1f);
+        PoolPhysics.gapMin = g < 0 ? Float.NaN : g * sw;
+    }
+
+    private void savePhys() {
+        sp.edit().putFloat("phys_e", PoolPhysics.e).putInt("phys_eN", PoolPhysics.eN)
+                .putFloat("phys_s0", PoolPhysics.s0).putInt("phys_sN", PoolPhysics.sN)
+                .putFloat("phys_K", PoolPhysics.K / sw).putInt("phys_kN", PoolPhysics.kN)
+                .putFloat("phys_gap", Float.isNaN(PoolPhysics.gapMin) ? -1f : PoolPhysics.gapMin / sw).apply();
+    }
 
     private int poolTicks;
     private int poolEmpty;
@@ -303,6 +336,10 @@ public class CaptureService extends Service {
                 }
             }
             List<PoolVision.Ball> balls = poolBalls;
+            loadPhys();
+            if (PoolVision.gaps == null && PoolVision.knownR > 0 && mouthTry++ % 20 == 0)
+                PoolVision.findMouths(P, pl, pt, pw, ph, PoolVision.knownR);   // ปากหลุมจริง (ลอง ~ทุก 2 วิ จนเจอ)
+            PoolPhysics.readSpin(P, w, h, pl, pt, pw, ph);
             // ไม่เห็นลูกเลยนานๆ: กรอบโต๊ะน่าจะผิด หาโต๊ะใหม่เอง (ไม่เกินทุก 20 วินาที)
             if (balls.isEmpty()) {
                 if (++poolEmpty >= 30 && System.currentTimeMillis() - lastReframe > 20000) {
@@ -315,6 +352,35 @@ public class CaptureService extends Service {
             // อ่านเส้นเล็งสีขาวของเกม: ลูกขาว ทิศ และวงเล็ง (จุดชน) — เส้นของเราแค่ "ต่อ" จากที่เกมวาด
             PoolVision.Aim aim = PoolVision.gameAim(P, balls, pl, pt, pw, ph, lastCue);
             long now = System.currentTimeMillis();
+            // ---- ดูลูกวิ่งหลังแทง แล้วเรียนฟิสิกส์ของเกม ----
+            if (observing != null) {
+                if (aim != null && !observing.cueMoved) {
+                    observing = null;            // เส้นเล็งกลับมา ลูกยังไม่ขยับ = ยังไม่ได้แทง
+                } else {
+                    List<PoolVision.Ball> fb = PoolVision.balls(P, pl, pt, pw, ph, ign);
+                    poolBalls = fb;
+                    if (PoolPhysics.feed(observing, fb, now) || aim != null) {
+                        String learned = PoolPhysics.finish(observing);
+                        observing = null;
+                        if (learned != null) {
+                            savePhys();
+                            post(null, "เรียนจากช็อตนี้: " + learned);
+                        }
+                    } else {
+                        ui.post(() -> overlay.setTrace(pl, pt, pw, ph, null, null, "กำลังดูลูกวิ่ง…"));
+                        return;
+                    }
+                }
+            }
+            if (aim == null && shot != null && now - shotSeenAt < 700 && observing == null) {
+                // เส้นเล็งหายทันทีหลังเล็งอยู่ = แทงแล้ว: เริ่มดูลูกวิ่ง
+                observing = shot;
+                observing.t0 = observing.last = now;
+                shot = null;
+                for (int i = 0; i < prN && i < prHist.length; i++)
+                    if (!Float.isNaN(prHist[i]) && (Float.isNaN(observing.pr) || prHist[i] > observing.pr)) observing.pr = prHist[i];
+                prN = 0;
+            }
             for (PoolVision.Ball b : balls) b.cue = false;
             if (aim != null) { aim.cue.cue = true; lastCue = aim.cue; lastCueAt = now; }
             ui.post(() -> overlay.setPoolSeen(seenCopy));
@@ -335,6 +401,38 @@ public class CaptureService extends Service {
                                 : "ลากไม้คิวเพื่อเล็ง (เห็น " + nb + " ลูก)"));
                 return;
             }
+            // แรง: ไม้คิวถอยห่างลูกขาวแค่ไหน
+            {
+                float R0 = aim.cue.d / 2;
+                float gap = PoolPhysics.readGap(P, aim.cue, aim.dx, aim.dy, R0, PoolVision.clothRef(P, pl, pt, pw, ph));
+                aim.pr = PoolPhysics.power(gap, R0);
+                prHist[prN % prHist.length] = aim.pr;
+                prN++;
+            }
+            // ภาพรวมช็อตที่เล็งอยู่ (ไว้เทียบกับที่ลูกวิ่งจริงหลังแทง)
+            {
+                PoolPhysics.Shot sh = new PoolPhysics.Shot();
+                float R0 = aim.cue.d / 2;
+                sh.R = R0;
+                sh.cx = aim.cue.x; sh.cy = aim.cue.y;
+                sh.dx = aim.dx; sh.dy = aim.dy;
+                sh.gx = aim.gx; sh.gy = aim.gy;
+                sh.l = pl; sh.t = pt; sh.w = pw; sh.h = ph;
+                sh.spinY = PoolPhysics.spinY;
+                sh.spinOk = PoolPhysics.spinOk;
+                for (PoolVision.Ball b : balls) sh.before.add(new float[]{b.x, b.y});
+                PoolVision.Trace t0 = PoolVision.traceGame(aim, balls, pl, pt, pw, ph);
+                if (t0.hit != null && t0.objPath.size() >= 2) {
+                    sh.hasObj = true;
+                    sh.ox = t0.hit.x; sh.oy = t0.hit.y;
+                    float[] q = t0.objPath.get(1);
+                    float vx = q[0] - sh.ox, vy = q[1] - sh.oy, vl = (float) Math.hypot(vx, vy);
+                    if (vl > 0.5f) { sh.nx = vx / vl; sh.ny = vy / vl; } else sh.hasObj = false;
+                    sh.objRgb = t0.hit.rgb;
+                }
+                shot = sh;
+                shotSeenAt = now;
+            }
             // เส้นนิ่ง: ถ้าเล็งแทบไม่ขยับ (<0.1°, จุดชนขยับ <1px) ไม่ต้องวาดใหม่ กันเส้นสั่น
             if (lastAim != null && Math.abs(aim.dx * lastAim.dy - aim.dy * lastAim.dx) < 0.0017f
                     && Math.hypot(aim.gx - lastAim.gx, aim.gy - lastAim.gy) < 1f && poolFrame % 3 != 0) return;
@@ -351,6 +449,9 @@ public class CaptureService extends Service {
                     if (tr.chainPockets.get(ci) >= 0) text += " · ลูก" + tr.chainBalls.get(ci).name + "ลงด้วย";
                 if (tr.cuePocket >= 0) text += " · ลูกขาวตามลง!";
             }
+            if (tr.weak) text = "แรงน่าจะไม่ถึงลูก · " + text;
+            if (PoolPhysics.spinOk && Math.abs(PoolPhysics.spinY) >= 0.18f)
+                text += PoolPhysics.spinY < 0 ? " · สปินบน" : " · สปินล่าง";
             final String tx = text;
             final PoolVision.Ball cueF = aim.cue;
             ui.post(() -> overlay.setTrace(pl, pt, pw, ph, tr, cueF, tx));

@@ -144,6 +144,18 @@ public class OverlayView extends View {
             }
             Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
             ring.setStyle(Paint.Style.STROKE);
+            // ลูกหยุดตรงไหน (เมื่อรู้แรงแล้ว): วงบางๆ ขนาดลูก
+            ring.setStrokeWidth(2.5f * dp);
+            if (trace.cueStop && cp.size() > 2) {
+                float[] q = cp.get(cp.size() - 1);
+                ring.setColor(0xFF80FF00);
+                cv.drawCircle(q[0], q[1], R, ring);
+            }
+            if (trace.objStop && trace.objPath.size() > 1) {
+                float[] q = trace.objPath.get(trace.objPath.size() - 1);
+                ring.setColor(0xFFFF00FF);
+                cv.drawCircle(q[0], q[1], R, ring);
+            }
             if (trace.objPocket >= 0 && !trace.objPath.isEmpty()) {
                 float[] q = trace.objPath.get(trace.objPath.size() - 1);
                 ring.setColor(0xFF80FF00);

@@ -35,12 +35,12 @@ public final class PoolVision {
     private PoolVision() {
     }
 
-    private static int cd(int a, int b) {
+    public static int cd(int a, int b) {
         return Math.abs(((a >> 16) & 255) - ((b >> 16) & 255)) + Math.abs(((a >> 8) & 255) - ((b >> 8) & 255))
                 + Math.abs((a & 255) - (b & 255));
     }
 
-    private static float[] hsv(int p) {
+    public static float[] hsv(int p) {
         int R = (p >> 16) & 255, G = (p >> 8) & 255, B = p & 255;
         int mx = Math.max(R, Math.max(G, B)), mn = Math.min(R, Math.min(G, B));
         float h = 0, d = mx - mn;
@@ -670,9 +670,107 @@ public final class PoolVision {
         public int cuePocket = -1, objPocket = -1;
         public float gx, gy;
         public Ball cueSecond;      // ลูกขาวไปชนต่อ (หลังเด้งราง/หลังชนลูกแรก)
+        public boolean cueStop, objStop;   // เส้นจบเพราะลูกหยุด (รู้แรงแล้ว)
+        public boolean weak;               // แรงน่าจะไม่ถึงจุดชน
         public final List<List<float[]>> chain = new ArrayList<>();   // ลูกที่ถูกชนต่อ วิ่งไปไหน
         public final List<Ball> chainBalls = new ArrayList<>();
         public final List<Integer> chainPockets = new ArrayList<>();
+    }
+
+    /* ---------- ปากหลุมจริง: ช่องที่ไม่มียางขอบ (วัดจากภาพ) ---------- */
+    /** ช่วงบนแนวราง (พิกัดตามแนวราง) ที่ศูนย์กลางลูกผ่านแล้วลงหลุม: gaps[ราง] = {u0,u1,หลุม, ...}; ราง 0=บน 1=ล่าง 2=ซ้าย 3=ขวา */
+    public static volatile float[][] gaps;
+
+    public static void resetMouths() {
+        gaps = null;
+    }
+
+    /** ตำแหน่งที่ศูนย์กลางลูกไปถึงแนวราง ตรงปากหลุมไหม: คืนเลขหลุม หรือ -1 */
+    private static int mouthAt(float x, float y, boolean vert, float r, float l, float t, float w, float h) {
+        float[][] g = gaps;
+        if (g == null) return -1;
+        int side = vert ? (x < l + w / 2 ? 2 : 3) : (y < t + h / 2 ? 0 : 1);
+        float u = vert ? y : x;
+        float[] a = g[side];
+        for (int i = 0; i + 2 < a.length; i += 3) if (u >= a[i] && u <= a[i + 1]) return (int) a[i + 2];
+        return -1;
+    }
+
+    /** วัดปากหลุมทั้ง 6 จากแถบยางขอบ (ด้านนอกเส้นจมูกยางเล็กน้อย) */
+    public static boolean findMouths(BoardReader.Pixels px, float l, float t, float w, float h, float R) {
+        float[] cl = clothRef(px, l, t, w, h);
+        boolean horiz = w >= h;
+        float off = Math.max(4f, R * 0.3f);
+        float[][] out = new float[4][];
+        float[][] P = pockets(l, t, w, h);
+        for (int side = 0; side < 4; side++) {
+            boolean vert = side >= 2;
+            int n = Math.round(vert ? h : w);
+            boolean[] cu = new boolean[n];
+            float[] vv = new float[n];
+            float[] vs = new float[n];
+            int nv = 0;
+            for (int i = 0; i < n; i++) {
+                float x = vert ? (side == 2 ? l - off : l + w + off) : l + i;
+                float y = vert ? t + i : (side == 0 ? t - off : t + h + off);
+                int p = px.rgb(Math.round(x), Math.round(y));
+                boolean o = ours(p);
+                cu[i] = o || clothLike(p, cl);
+                vv[i] = o ? -1 : hsv(p)[2];
+                if (cu[i] && !o) vs[nv++] = vv[i];
+            }
+            // ยางขอบสว่างสม่ำเสมอทั้งราง; ผ้าตรงปากหลุมมืดกว่า (เงา) -> ไม่นับเป็นยาง
+            if (nv < n / 2) return false;
+            Arrays.sort(vs, 0, nv);
+            float vMed = vs[nv / 2];
+            for (int i = 0; i < n; i++) if (cu[i] && vv[i] >= 0 && vv[i] < vMed * 0.85f) cu[i] = false;
+            int run = Math.max(3, Math.round(R));
+            int g0 = firstRun(cu, 0, 1, run), g1 = firstRun(cu, n - 1, -1, run);
+            if (g0 < R * 0.6f || g0 > R * 4.5f || g1 < R * 0.6f || g1 > R * 4.5f) return false;
+            // หลุมมุม: ปลายสองข้างของรางนี้
+            int pA, pB, pM = -1;
+            if (side == 0) { pA = 0; pB = 2; if (horiz) pM = 1; }
+            else if (side == 1) { pA = 3; pB = 5; if (horiz) pM = 4; }
+            else if (side == 2) { pA = horiz ? 0 : 0; pB = horiz ? 3 : 2; if (!horiz) pM = 1; }
+            else { pA = horiz ? 2 : 3; pB = horiz ? 5 : 5; if (!horiz) pM = 4; }
+            float base = vert ? t : l;
+            float sh = R * 0.2f;
+            List<Float> iv = new ArrayList<>();
+            iv.add(base - R * 4); iv.add(base + g0 - sh); iv.add((float) pA);
+            iv.add(base + n - g1 + sh); iv.add(base + n + R * 4); iv.add((float) pB);
+            if (pM >= 0) {
+                int c = n / 2;
+                int a = c, b = c;
+                while (a > 0 && !runAt(cu, a, -1, run)) a--;
+                while (b < n - 1 && !runAt(cu, b, 1, run)) b++;
+                float gw = b - a;
+                if (gw < R * 1.5f || gw > R * 7f) return false;
+                iv.add(base + a + sh); iv.add(base + b - sh); iv.add((float) pM);
+            }
+            float[] arr = new float[iv.size()];
+            for (int i = 0; i < arr.length; i++) arr[i] = iv.get(i);
+            out[side] = arr;
+        }
+        gaps = out;
+        return true;
+    }
+
+    /** ตำแหน่งแรก (เดินจาก start ทีละ step) ที่มียางต่อเนื่องยาว ≥ run */
+    private static int firstRun(boolean[] cu, int start, int step, int run) {
+        int c = 0;
+        for (int i = start; i >= 0 && i < cu.length; i += step) {
+            if (cu[i]) { if (++c >= run) return Math.abs(i - start) - run + 1; }
+            else c = 0;
+        }
+        return cu.length;
+    }
+
+    private static boolean runAt(boolean[] cu, int i, int step, int run) {
+        for (int k = 0; k < run; k++) {
+            int j = i + step * k;
+            if (j < 0 || j >= cu.length || !cu[j]) return false;
+        }
+        return true;
     }
 
     private static float[][] pockets(float l, float t, float w, float h) {
@@ -716,8 +814,8 @@ public final class PoolVision {
             float ty = dy > 1e-6 ? (maxY - y) / dy : dy < -1e-6 ? (minY - y) / dy : Float.MAX_VALUE;
             float tWall = Math.max(0, Math.min(tx, ty));
             float tEnd = Math.min(Math.min(tBall, tWall), left);
-            // ผ่านปากหลุมไหม
-            for (int pi = 0; pi < 6; pi++) {
+            // ผ่านปากหลุมไหม (ถ้ารู้ปากหลุมจริงจากภาพแล้ว ไปเช็คตอนถึงแนวรางแทน)
+            for (int pi = 0; pi < 6 && gaps == null; pi++) {
                 float qx = P[pi][0] - x, qy = P[pi][1] - y;
                 float u = Math.max(0, Math.min(tEnd + D, qx * dx + qy * dy));
                 float cx = x + dx * u - P[pi][0], cy = y + dy * u - P[pi][1];
@@ -733,9 +831,23 @@ public final class PoolVision {
             path.add(new float[]{x, y});
             left -= tEnd;
             if (hit != null && tEnd == tBall) return hit;
-            if (tEnd >= left + tEnd - 0.01f && tEnd < tWall) break;   // หมดระยะ
-            if (tx <= ty) dx = -dx; else dy = -dy;
+            if (left <= 0.01f && tEnd < tWall) {   // หมดแรง ลูกหยุดตรงนี้
+                if (pocketOut.length > 1) pocketOut[1] = 1;
+                break;
+            }
+            boolean vert = tx <= ty;
+            int mp = mouthAt(x, y, vert, r, l, t, w, h);
+            if (mp >= 0) {
+                path.add(new float[]{P[mp][0], P[mp][1]});
+                pocketOut[0] = mp;
+                return null;
+            }
             if (Math.abs(tx - ty) < 0.5f) { dx = -dx; dy = -dy; }
+            else {
+                float[] dir = {dx, dy};
+                left *= PoolPhysics.bounce(dir, vert);
+                dx = dir[0]; dy = dir[1];
+            }
         }
         return null;
     }
@@ -894,10 +1006,11 @@ public final class PoolVision {
         public float len;           // ความยาวเส้น
         public float objLen;        // ความยาวเส้นลูกเป้าที่ฟิตได้
         BoardReader.Pixels px;      // ภาพเฟรมนี้ (ไว้ฟิตเส้นสั้นของเกมตอนคำนวณทาง)
+        public float pr = Float.NaN;  // แรงที่ดึง (หน่วยรัศมีลูก) ถ้าอ่านได้
     }
 
     /** สีผ้าโดยรวม {hue, sat}: มัธยฐานจากตารางจุดทั่วโต๊ะ */
-    private static float[] clothRef(BoardReader.Pixels px, float l, float t, float w, float h) {
+    public static float[] clothRef(BoardReader.Pixels px, float l, float t, float w, float h) {
         float[] hs = new float[81], ss = new float[81];
         int n = 0;
         for (int j = 1; j <= 9; j++) for (int i = 1; i <= 9; i++) {
@@ -908,12 +1021,16 @@ public final class PoolVision {
         return new float[]{hs[n / 2], ss[n / 2]};
     }
 
-    private static boolean clothLike(int p, float[] cl) {
+    public static boolean clothLike(int p, float[] cl) {
         if (lineWhite(p) || ours(p)) return false;
         float[] hv = hsv(p);
         float dh = Math.abs(hv[0] - cl[0]);
         if (dh > 180) dh = 360 - dh;
         return dh < 20 && hv[1] > cl[1] * 0.6f && hv[2] > 0.15f;
+    }
+
+    public static boolean lineWhiteP(int p) {
+        return lineWhite(p);
     }
 
     private static boolean lineWhite(int p) {
@@ -1139,6 +1256,10 @@ public final class PoolVision {
         tr.cuePath.add(new float[]{cue.x, cue.y});
         tr.cuePath.add(new float[]{A.gx, A.gy});
         tr.gx = A.gx; tr.gy = A.gy;
+        // งบระยะจากแรงที่ดึง (เมื่อเรียนจากช็อตจริงแล้ว): ระยะรวม = K·แรง² ; ใช้ไปแล้วช่วงลูกขาว→จุดชน
+        boolean pw = PoolPhysics.kN > 0 && !Float.isNaN(A.pr) && A.pr > 0.05f;
+        float bc = pw ? PoolPhysics.K * A.pr * A.pr - (float) Math.hypot(A.gx - cue.x, A.gy - cue.y) : 0;
+        if (pw && bc <= 0) tr.weak = true;
         // วงเล็งที่ถูกอ่านเป็นลูก: ตัดทิ้ง
         List<Ball> bl = new ArrayList<>();
         for (Ball b : balls) if (b == cue || Math.hypot(b.x - A.gx, b.y - A.gy) > R * 1.2f) bl.add(b);
@@ -1182,14 +1303,17 @@ public final class PoolVision {
                 else if (m == dt) wMinY = learn(wMinY, A.gy);
                 else wMaxY = learn(wMaxY, A.gy);
             }
-            if (m == dl || m == dr) dx = -dx; else dy = -dy;
             List<Ball> others = new ArrayList<>();
             for (Ball b : balls) if (b != cue) others.add(b);
             List<float[]> ap = new ArrayList<>();
-            int[] pk = {-1};
-            Ball hit = run(A.gx, A.gy, dx, dy, cg, others, l, t, w, h, L * 1.5f, ap, pk);
+            int[] pk = {-1, 0};
+            float[] dir = {A.dx, A.dy};
+            float keep = PoolPhysics.bounce(dir, m == dl || m == dr);   // เด้งตามที่เรียนมา
+            dx = dir[0]; dy = dir[1];
+            Ball hit = run(A.gx, A.gy, dx, dy, cg, others, l, t, w, h, pw ? Math.max(0, bc) * keep : L * 1.5f, ap, pk);
             for (int i = 1; i < ap.size(); i++) tr.cuePath.add(ap.get(i));
             tr.cuePocket = pk[0];
+            tr.cueStop = pw && pk[1] == 1;
             tr.hit = null;
             if (hit != null) tr.cueSecond = hit;
             return tr;
@@ -1215,42 +1339,69 @@ public final class PoolVision {
         objR.x = obj.x; objR.y = obj.y; objR.d = 2 * R; objR.rgb = obj.rgb; objR.name = obj.name;
         List<Ball> others = new ArrayList<>();
         for (Ball b : balls) if (b != obj && b != cue) others.add(b);
-        int[] pk = {-1};
-        Ball b2 = run(obj.x, obj.y, nx, ny, objR, others, l, t, w, h, L * 2f, tr.objPath, pk);
+        int[] pk = {-1, 0};
+        float dotN = A.dx * nx + A.dy * ny;
+        float objBudget = pw ? Math.max(0, bc) * dotN * dotN : L * 2f;
+        Ball b2 = run(obj.x, obj.y, nx, ny, objR, others, l, t, w, h, objBudget, tr.objPath, pk);
         tr.objPocket = pk[0];
-        if (b2 != null) chain(tr, b2, tr.objPath.get(tr.objPath.size() - 1), objR, others, R, l, t, w, h, L);
-        float dot = A.dx * nx + A.dy * ny;
-        float txv = A.dx - dot * nx, tyv = A.dy - dot * ny, tl = (float) Math.hypot(txv, tyv);
-        if (tl > 0.08f) {
+        tr.objStop = pw && pk[1] == 1;
+        if (b2 != null) {
+            float used = pathLen(tr.objPath);
+            chain(tr, b2, tr.objPath.get(tr.objPath.size() - 1), objR, others, R, l, t, w, h, pw ? Math.max(0, objBudget - used) : L * 1.2f);
+        }
+        // ลูกขาวหลังชน: ตามแนวสัมผัส + ผลสปินบน/ล่าง (จุดแดง) ที่เรียนจากช็อตจริง
+        float[] va = PoolPhysics.cueAfter(A.dx, A.dy, nx, ny, PoolPhysics.spinS());
+        float txv = va[0], tyv = va[1], tl = (float) Math.hypot(txv, tyv);
+        if (tl > 0.057f) {
             Ball cg = new Ball();
             cg.x = A.gx; cg.y = A.gy; cg.d = 2 * R; cg.cue = true;
             List<Ball> cw = new ArrayList<>(others);
             cw.add(objR);
             int[] pk3 = {-1};
             List<float[]> ap = new ArrayList<>();
-            Ball c2 = run(A.gx, A.gy, txv / tl, tyv / tl, cg, cw, l, t, w, h, L * 0.9f * tl, ap, pk3);
+            float cueBudget = pw ? Math.max(0, bc) * tl * tl * (49f / 25f) : L * 0.9f * tl * 1.4f;
+            int[] pk3s = {-1, 0};
+            Ball c2 = run(A.gx, A.gy, txv / tl, tyv / tl, cg, cw, l, t, w, h, cueBudget, ap, pk3s);
             for (int i = 1; i < ap.size(); i++) tr.cuePath.add(ap.get(i));
-            if (pk3[0] >= 0) tr.cuePocket = pk3[0];
+            if (pk3s[0] >= 0) tr.cuePocket = pk3s[0];
+            tr.cueStop = pw && pk3s[1] == 1;
             if (c2 != null && c2 != objR) {
                 tr.cueSecond = c2;
-                chain(tr, c2, ap.get(ap.size() - 1), cg, cw, R, l, t, w, h, L);
+                chain(tr, c2, ap.get(ap.size() - 1), cg, cw, R, l, t, w, h, pw ? Math.max(0, cueBudget - pathLen(ap)) : L * 1.2f);
             }
         }
         return tr;
     }
 
+    private static float pathLen(List<float[]> p) {
+        float s = 0;
+        for (int i = 1; i < p.size(); i++) s += (float) Math.hypot(p.get(i)[0] - p.get(i - 1)[0], p.get(i)[1] - p.get(i - 1)[1]);
+        return s;
+    }
+
     /** ลูกที่ถูกชนต่อ: วิ่งตามแนวศูนย์กลางจากจุดชน (ทอดต่ออีกหนึ่งทอด) */
     private static void chain(Trace tr, Ball b, float[] contact, Ball hitter, List<Ball> pool, float R,
-                              float l, float t, float w, float h, float L) {
+                              float l, float t, float w, float h, float budget) {
         float vx = b.x - contact[0], vy = b.y - contact[1], vl = (float) Math.hypot(vx, vy);
-        if (vl < 1) return;
+        if (vl < 1 || budget < R) return;
+        // ส่งแรงต่อตามมุมชน: cos²
+        if (contact.length >= 2 && tr != null) {
+            float[] pv = null;
+            List<float[]> src = tr.objPath.contains(contact) ? tr.objPath : null;
+            if (src != null && src.size() >= 2) pv = src.get(src.size() - 2);
+            if (pv != null) {
+                float ix = contact[0] - pv[0], iy = contact[1] - pv[1], il = (float) Math.hypot(ix, iy);
+                if (il > 0) { float c = (ix * vx + iy * vy) / (il * vl); budget *= c * c; }
+            }
+        }
+        float L = budget;
         Ball bb = new Ball();
         bb.x = b.x; bb.y = b.y; bb.d = 2 * R; bb.name = b.name; bb.rgb = b.rgb;
         List<Ball> o2 = new ArrayList<>();
         for (Ball q : pool) if (q != b && q != hitter) o2.add(q);
         List<float[]> p2 = new ArrayList<>();
         int[] pk = {-1};
-        run(b.x, b.y, vx / vl, vy / vl, bb, o2, l, t, w, h, L * 1.2f, p2, pk);
+        run(b.x, b.y, vx / vl, vy / vl, bb, o2, l, t, w, h, L, p2, pk);
         tr.chain.add(p2);
         tr.chainBalls.add(b);
         tr.chainPockets.add(pk[0]);
