@@ -36,6 +36,20 @@ public final class Scanner {
         float s = size / 8f;
         Scan sc = new Scan();
         int step = Math.max(1, Math.round(s / 24f));
+        // สีพื้นช่องดำรวมทั้งกระดาน: ใช้แทนเมื่อมุมช่องถูกฝาบัง (ฮอส = ฝาซ้อนเยื้องจนทับมุมช่อง)
+        int[] gr = new int[32], gg = new int[32], gb = new int[32];
+        int gn = 0;
+        for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) {
+            if (((r + c) & 1) == 0) continue;
+            int[] cr = new int[3], cg = new int[3], cb = new int[3];
+            float[][] cs = {{0.16f, 0.16f}, {0.16f, 0.84f}, {0.84f, 0.84f}};
+            for (int k = 0; k < 3; k++) {
+                int p = px.rgb(Math.round(left + (c + cs[k][0]) * s), Math.round(top + (r + cs[k][1]) * s));
+                cr[k] = (p >> 16) & 255; cg[k] = (p >> 8) & 255; cb[k] = p & 255;
+            }
+            gr[gn] = median(cr, 3); gg[gn] = median(cg, 3); gb[gn] = median(cb, 3); gn++;
+        }
+        int GR = median(gr, gn), GG = median(gg, gn), GB = median(gb, gn);
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
                 if (((r + c) & 1) == 0) continue;
@@ -58,6 +72,7 @@ public final class Scanner {
                 }
                 if (n == 0) return null;
                 int br = median(rs, n), bgc = median(gs, n), bb = median(bs, n);
+                if (Math.abs(br - GR) + Math.abs(bgc - GG) + Math.abs(bb - GB) > 70) { br = GR; bgc = GG; bb = GB; }
                 /* กรอบเขียวรอบช่อง (แถบขอบนอก 10%) */
                 int gcount = 0, gtotal = 0;
                 for (float y = y0 + 0.01f * s; y < y0 + 0.99f * s; y += step) {
@@ -101,6 +116,55 @@ public final class Scanner {
         }
         if (sc.count < 2 || sc.count > 24) return null;
         return sc;
+    }
+
+    /**
+     * ฮอส = ฝาซ้อนสองชั้น ฝาหลังเยื้องออกไปทางหนึ่งจนเกือบชนขอบช่อง
+     * ดูแถบแคบๆ ใกล้ขอบช่องทั้ง 4 ด้าน (ช่วงกลาง เลี่ยงมุมที่มีกรอบเขียว/เลขช่อง):
+     * หมากธรรมดา = พื้นช่องทั้ง 4 แถบ, ฮอส = มีฝาโผล่ 1 แถบ
+     * คืนค่า 0..1 (≥0.5 = ฮอส)
+     */
+    public static float kingScore(BoardReader.Pixels px, float left, float top, float size, int i) {
+        float s = size / 8f;
+        int r = i >> 3, c = i & 7;
+        float x0 = left + c * s, y0 = top + r * s;
+        int[][] band = new int[4][];
+        int[] cnt = new int[4];
+        int step = Math.max(1, Math.round(s / 40f));
+        for (int side = 0; side < 4; side++) {
+            int[] v = new int[400];
+            int n = 0;
+            for (float u = 0.28f; u <= 0.72f; u += step / s) {
+                for (float d = 0.06f; d <= 0.13f; d += step / s) {
+                    float fx = side == 0 ? d : side == 1 ? 1 - d : u, fy = side == 0 || side == 1 ? u : side == 2 ? d : 1 - d;
+                    if (n < 400) v[n++] = px.rgb(Math.round(x0 + fx * s), Math.round(y0 + fy * s));
+                }
+            }
+            band[side] = v;
+            cnt[side] = n;
+        }
+        // สีพื้นช่อง = มัธยฐานของทั้ง 4 แถบ (อย่างน้อย 3 แถบเป็นพื้น)
+        int tot = cnt[0] + cnt[1] + cnt[2] + cnt[3];
+        int[] rs = new int[tot], gs = new int[tot], bs = new int[tot];
+        int k = 0;
+        for (int side = 0; side < 4; side++) for (int j = 0; j < cnt[side]; j++) {
+            int p = band[side][j];
+            rs[k] = (p >> 16) & 255; gs[k] = (p >> 8) & 255; bs[k] = p & 255; k++;
+        }
+        int br = median(rs, tot), bgc = median(gs, tot), bb = median(bs, tot);
+        float mx = 0, mn = 1;
+        for (int side = 0; side < 4; side++) {
+            int d = 0;
+            for (int j = 0; j < cnt[side]; j++) {
+                int p = band[side][j];
+                int R = (p >> 16) & 255, G = (p >> 8) & 255, B = p & 255;
+                if (Math.abs(R - br) + Math.abs(G - bgc) + Math.abs(B - bb) > 80) d++;
+            }
+            float f = cnt[side] == 0 ? 0 : d / (float) cnt[side];
+            mx = Math.max(mx, f);
+            mn = Math.min(mn, f);
+        }
+        return mx - mn;
     }
 
     private static int median(int[] a, int n) {

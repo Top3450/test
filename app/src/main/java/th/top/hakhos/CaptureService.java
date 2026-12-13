@@ -959,7 +959,9 @@ public class CaptureService extends Service {
                 withKings = legal;
                 unmatched = 0;
             } else if (++unmatched >= 10) {
-                withKings = BoardReader.trackKings(lastStable, pending); // นิ่งนาน ~2.5 วิ: เชื่อภาพ
+                // นิ่งนาน ~2.5 วิ แต่ไม่ตรงตาเดินไหนเป๊ะ (อ่านพลาด 1-2 ช่อง): ใช้ตาเดินที่ใกล้ภาพที่สุด เพื่อไม่ให้ฮอสที่เดินไปแล้วหาย
+                int[] near = nearestLegal(lastStable, occ);
+                withKings = near != null ? near : BoardReader.trackKings(lastStable, pending);
                 unmatched = 0;
             } else {
                 return;
@@ -1011,6 +1013,39 @@ public class CaptureService extends Service {
             }
         }
         return null;
+    }
+
+    /**
+     * ตาเดิน 1–2 ตาที่ได้กระดานใกล้ภาพที่สุด (ต่างไม่เกิน 2 ช่อง): ใช้ตำแหน่งตามภาพ แต่เอาฮอสจากตาเดินนั้น
+     */
+    private int[] nearestLegal(int[] prev, int[] occ) {
+        int best = 3;
+        int[] bestB = null;
+        for (int side = 1; side >= -1; side -= 2) {
+            for (Engine.Move m : engine.genMoves(prev, side)) {
+                int[] b1 = Engine.applyMove(prev, m);
+                int d = hamming(b1, occ);
+                if (d < best) { best = d; bestB = b1; }
+                for (Engine.Move m2 : engine.genMoves(b1, -side)) {
+                    int[] b2 = Engine.applyMove(b1, m2);
+                    int d2 = hamming(b2, occ);
+                    if (d2 < best) { best = d2; bestB = b2; }
+                }
+            }
+        }
+        if (bestB == null) return null;
+        int[] out = new int[64];
+        for (int i = 0; i < 64; i++) {
+            if (occ[i] == 0) continue;
+            out[i] = Integer.signum(bestB[i]) == occ[i] && Math.abs(bestB[i]) == 2 ? 2 * occ[i] : occ[i];
+        }
+        return BoardReader.trackKings(null, out);   // หมากถึงแถวสุดท้าย = ฮอส
+    }
+
+    private static int hamming(int[] b, int[] occ) {
+        int d = 0;
+        for (int i = 0; i < 64; i++) if (Integer.signum(b[i]) != occ[i]) d++;
+        return d;
     }
 
     /* ======================= โหมดหมากรุก ======================= */
