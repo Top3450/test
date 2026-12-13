@@ -167,9 +167,9 @@ public class OverlayView extends View {
         postInvalidate();
     }
 
-    @Override
     private final int[] loc = new int[2];
 
+    @Override
     protected void onDraw(Canvas cv) {
         super.onDraw(cv);
         // พิกัดทั้งหมดเป็นพิกัดจอจริง (จากภาพที่จับ) แต่หน้าต่างลอยอาจไม่ได้เริ่มที่มุมจอ
