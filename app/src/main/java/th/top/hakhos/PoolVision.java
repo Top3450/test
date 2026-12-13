@@ -1300,9 +1300,10 @@ public final class PoolVision {
         tr.cuePath.add(new float[]{A.gx, A.gy});
         tr.gx = A.gx; tr.gy = A.gy;
         // งบระยะจากแรงที่ดึง (เมื่อเรียนจากช็อตจริงแล้ว): ระยะรวม = K·แรง² ; ใช้ไปแล้วช่วงลูกขาว→จุดชน
-        boolean pw = PoolPhysics.kN > 0 && !Float.isNaN(A.pr) && A.pr > 0.05f;
+        // ใช้แรงตัดความยาวเส้นเฉพาะตอนกำลังดึงไม้จริง (ยังไม่ดึง = แสดงเส้นเต็มเสมอ)
+        boolean pw = PoolPhysics.kN >= 2 && !Float.isNaN(A.pr) && A.pr >= 0.6f;
         float bc = pw ? PoolPhysics.K * A.pr * A.pr - (float) Math.hypot(A.gx - cue.x, A.gy - cue.y) : 0;
-        if (pw && bc <= 0) tr.weak = true;
+        if (pw && bc <= R * 2) { tr.weak = true; pw = false; }   // แรงไม่ถึง: ยังวาดเส้นเต็ม แค่เตือน
         // วงเล็งที่ถูกอ่านเป็นลูก: ตัดทิ้ง
         List<Ball> bl = new ArrayList<>();
         for (Ball b : balls) if (b == cue || Math.hypot(b.x - A.gx, b.y - A.gy) > R * 1.2f) bl.add(b);

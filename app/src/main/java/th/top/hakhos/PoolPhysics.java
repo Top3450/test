@@ -170,14 +170,14 @@ public final class PoolPhysics {
         for (float s = R * 1.15f; s < R * 16f; s += 1f) {
             float x = cue.x - dx * s, y = cue.y - dy * s;
             int p = px.rgb(Math.round(x), Math.round(y));
-            if (PoolVision.ours(p) || !stickish(p)) continue;
+            if (PoolVision.ours(p) || PoolVision.clothLike(p, cl) || !stickish(p)) continue;   // ผ้าสีไม้ (โต๊ะสีแทน) ไม่ใช่ไม้คิว
             // ไม้คิว = เนื้อไม้ต่อเนื่องไปข้างหลังตามแนวเล็ง
             int along = 0, na = 0;
             for (float k = 4; k <= R * 4; k += 2) {
                 int q = px.rgb(Math.round(x - dx * k), Math.round(y - dy * k));
                 if (PoolVision.ours(q)) continue;
                 na++;
-                if (wood(q)) along++;
+                if (wood(q) && !PoolVision.clothLike(q, cl)) along++;
             }
             if (na < 8 || along < na * 0.7f) continue;
             return s - R;
@@ -186,9 +186,20 @@ public final class PoolPhysics {
     }
 
     /** แรงดิบ (หน่วยรัศมีลูก) จากระยะไม้คิว; อัปเดตค่าศูนย์ (ไม่ดึง) ไปด้วย */
+    private static final float[] gapHist = new float[80];
+    private static int gapN;
+
     public static float power(float gap, float R) {
         if (Float.isNaN(gap) || R <= 0) return Float.NaN;
-        if (Float.isNaN(gapMin) || gap < gapMin) gapMin = Math.max(0, gap);
+        // ระยะตอนไม่ดึง = ค่าต่ำช่วง 25% ของที่อ่านได้ล่าสุด (กันอ่านพลาดครั้งเดียวแล้วค่าศูนย์เพี้ยน)
+        gapHist[gapN % gapHist.length] = gap;
+        gapN++;
+        int n = Math.min(gapN, gapHist.length);
+        if (n >= 8) {
+            float[] c = java.util.Arrays.copyOf(gapHist, n);
+            java.util.Arrays.sort(c);
+            gapMin = c[n / 4];
+        } else if (Float.isNaN(gapMin)) return Float.NaN;
         return Math.max(0, (gap - gapMin) / R);
     }
 
