@@ -32,7 +32,20 @@ public final class Scanner {
         return new float[]{h, mx == 0 ? 0 : d / mx, mx / 255f};
     }
 
+    /** จำนวนช่องที่เห็นว่ามีหมากในการอ่านครั้งล่าสุด (ไว้บอกบนแถบข้อความเมื่ออ่านไม่ได้) */
+    public static volatile int lastCount;
+
     public static Scan scan(BoardReader.Pixels px, float left, float top, float size) {
+        Scan sc = scan(px, left, top, size, true);
+        if (sc == null) {
+            int c1 = lastCount;
+            sc = scan(px, left, top, size, false);   // ลองแบบเดิม (ไม่ใช้สีพื้นรวม) เผื่อแบบใหม่พลาดกับภาพนี้
+            if (sc == null) lastCount = c1;
+        }
+        return sc;
+    }
+
+    private static Scan scan(BoardReader.Pixels px, float left, float top, float size, boolean useGlobal) {
         float s = size / 8f;
         Scan sc = new Scan();
         int step = Math.max(1, Math.round(s / 24f));
@@ -72,7 +85,7 @@ public final class Scanner {
                 }
                 if (n == 0) return null;
                 int br = median(rs, n), bgc = median(gs, n), bb = median(bs, n);
-                if (Math.abs(br - GR) + Math.abs(bgc - GG) + Math.abs(bb - GB) > 70) {
+                if (useGlobal && Math.abs(br - GR) + Math.abs(bgc - GG) + Math.abs(bb - GB) > 70) {
                     // มุมช่องไม่ใช่สีพื้นปกติ: อาจเป็นฝาฮอสบังมุม (กลางช่องมีลวดลายฝา) หรือแค่ช่องถูกไฮไลต์สี (กลางช่องเรียบ)
                     float cx0 = x0 + 0.5f * s, cy0 = y0 + 0.5f * s, rr0 = 0.22f * s;
                     double sum = 0, sum2 = 0;
@@ -129,6 +142,7 @@ public final class Scanner {
                 }
             }
         }
+        lastCount = sc.count;
         if (sc.count < 2 || sc.count > 24) return null;
         return sc;
     }

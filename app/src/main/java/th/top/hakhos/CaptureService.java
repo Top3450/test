@@ -931,7 +931,16 @@ public class CaptureService extends Service {
 
     private void handleBoard(int[] b, int turn) {
         if (b == null) {
-            if (++noBoard >= 4 && noBoard % 4 == 0) post(null, "ไม่พบกระดาน: กรอบฟ้าต้องทับกระดานพอดี");
+            ++noBoard;
+            if (noBoard >= 4 && noBoard % 4 == 0)
+                post(null, "ไม่พบกระดาน (เห็นหมาก " + Scanner.lastCount + " ช่อง) · กำลังหากระดานใหม่…");
+            // อ่านไม่ได้ติดกัน ~3 วิ: กรอบน่าจะไม่ตรงแล้ว หากระดานใหม่เอง (ไม่เกินทุก 20 วิ)
+            if (noBoard >= 12 && System.currentTimeMillis() - lastBoardRefind > 20000) {
+                lastBoardRefind = System.currentTimeMillis();
+                noBoard = 0;
+                haveRead = false;
+                ui.post(() -> autoFind(false, 300));
+            }
             return;
         }
         noBoard = 0;
@@ -1018,6 +1027,8 @@ public class CaptureService extends Service {
     /**
      * ตาเดิน 1–2 ตาที่ได้กระดานใกล้ภาพที่สุด (ต่างไม่เกิน 2 ช่อง): ใช้ตำแหน่งตามภาพ แต่เอาฮอสจากตาเดินนั้น
      */
+    private long lastBoardRefind;
+
     private int[] nearestLegal(int[] prev, int[] occ) {
         int best = 3;
         int[] bestB = null;
