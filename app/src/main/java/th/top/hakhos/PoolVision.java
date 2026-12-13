@@ -238,12 +238,22 @@ public final class PoolVision {
         // หาลูกด้วยค่ากลาง (ทนขอบลูกที่จางๆ) แต่ใช้ขนาดจริงจากลูกเดี่ยว (ควอไทล์บน) ในการคำนวณการชน
         float Rdet = rs.get(rs.size() / 2) + 0.5f;
         float Rphys = rs.get(rs.size() * 3 / 4) + 0.5f;
-        if (knownR > 0) {   // รู้ขนาดจริงจากตอนเปิดเกมแล้ว: ใช้ค่านั้น ไม่ต้องเดา
-            Rphys = knownR / st;
-            Rdet = Rphys * 0.9f;
-        }
+        // ขนาดที่จำไว้ใช้คำนวณการชนเท่านั้น (ถ้าสมเหตุสมผล) ส่วนการหาลูกยังวัดจากภาพทุกครั้ง
+        if (knownR >= shortSide / 60f && knownR <= shortSide / 20f) Rphys = knownR / st;
         out = centersFor(Rdet, dt, m, g, gw, gh, l, t, st, ignore);
+        out = dropCushionRows(out, l, t, w, h);
         for (Ball b : out) b.d = 2 * Rphys * st;
+        // ลูกจริงซ้อนกันไม่ได้: จุดที่ใกล้กันเกิน 0.8 เท่าของเส้นผ่านศูนย์กลาง = ลูกเดียวกัน
+        List<Ball> merged = new ArrayList<>();
+        float rBig = 0;
+        for (Ball b : out) rBig = Math.max(rBig, b.localR);
+        float mergeD = Math.max(out.isEmpty() ? 0 : out.get(0).d * 0.8f, rBig * 1.6f);
+        for (Ball b : out) {
+            boolean dup = false;
+            for (Ball o : merged) if (Math.hypot(o.x - b.x, o.y - b.y) < mergeD) { dup = true; break; }
+            if (!dup) merged.add(b);
+        }
+        out = merged;
         // ลูกขาว = สว่าง และแทบไม่มีจุดสีสด (ลูกลายมีแถบสีราว 30–50%)
         Ball cue = null;
         float bestW = -1;
@@ -257,6 +267,35 @@ public final class PoolVision {
             cue.cue = true;
             cue.name = "ขาว";
         }
+        return out;
+    }
+
+    /** ขอบราง (แถบสีต่างจากผ้า) ถูกอ่านเป็น "ลูก" เรียงเป็นแถวชิดขอบ: แถวละ ≥4 จุดเรียงตรงริมโต๊ะ ตัดทิ้ง */
+    private static List<Ball> dropCushionRows(List<Ball> in, float l, float t, float w, float h) {
+        if (in.size() < 4) return in;
+        float D = in.get(0).d;
+        boolean[] drop = new boolean[in.size()];
+        for (int side = 0; side < 4; side++) {
+            List<Integer> near = new ArrayList<>();
+            for (int i = 0; i < in.size(); i++) {
+                Ball b = in.get(i);
+                float dist = side == 0 ? b.y - t : side == 1 ? t + h - b.y : side == 2 ? b.x - l : l + w - b.x;
+                if (dist < D * 2.2f) near.add(i);
+            }
+            // จัดกลุ่มตามระยะจากขอบ (เส้นตรงขนานขอบ)
+            for (int i : near) {
+                Ball a = in.get(i);
+                int same = 0;
+                for (int j : near) {
+                    Ball b = in.get(j);
+                    float da = side < 2 ? Math.abs(a.y - b.y) : Math.abs(a.x - b.x);
+                    if (da < D * 0.3f) same++;
+                }
+                if (same >= 4) drop[i] = true;
+            }
+        }
+        List<Ball> out = new ArrayList<>();
+        for (int i = 0; i < in.size(); i++) if (!drop[i]) out.add(in.get(i));
         return out;
     }
 

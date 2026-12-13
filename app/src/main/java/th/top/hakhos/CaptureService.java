@@ -336,7 +336,8 @@ public class CaptureService extends Service {
                 tr = PoolVision.traceFromGhost(cue, ghost, balls, pl, pt, pw, ph);
                 // วงเล็งของเกมมีขนาดเท่าลูกพอดี: จำไว้เป็นขนาดลูกจริง
                 float rNew = PoolVision.knownR <= 0 ? ghost[2] : PoolVision.knownR * 0.8f + ghost[2] * 0.2f;
-                if (Math.abs(rNew - PoolVision.knownR) > 0.5f) {
+                float sh2 = Math.min(pw, ph);
+                if (rNew >= sh2 / 60f && rNew <= sh2 / 20f && Math.abs(rNew - PoolVision.knownR) > 0.5f) {
                     PoolVision.knownR = rNew;
                     sp.edit().putFloat(orient + "pool_r", rNew / sw).apply();
                 }
