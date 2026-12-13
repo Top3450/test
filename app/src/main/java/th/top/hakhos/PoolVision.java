@@ -244,13 +244,27 @@ public final class PoolVision {
         float[] acc = new float[n], S = new float[n];
         // ขนาดลูก: ใช้ที่จำไว้ถ้าสมเหตุสมผล ไม่งั้นหาเอง (ลองหลายรัศมี เลือกที่วงกลมคมสุด)
         float Rf = knownR;
-        boolean est = !(Rf >= shortSide / 70f && Rf <= shortSide / 20f);
+        boolean valid = Rf >= shortSide / 70f && Rf <= shortSide / 20f;
+        // วัดขนาดลูกใหม่เป็นระยะ (กันค่าที่จำไว้ผิดค้างตลอด)
+        boolean est = !valid || (++ballCalls % 20 == 0);
         float R;
         if (est) {
             float r0 = Math.max(3f, shortSide / 70f / st), r1 = shortSide / 22f / st;
             float bestSc = 0;
             R = -1;
-            for (float r = r0; r <= r1; r += 0.5f) {
+            float[] rads = new float[64];
+            int nr = 0;
+            for (float r = r0; r <= r1 && nr < 60; r += 1f) rads[nr++] = r;
+            float Rc = -1;
+            for (int ri = 0; ri < nr + 2; ri++) {
+                float r;
+                if (ri < nr) r = rads[ri];
+                else {
+                    if (ri == nr) Rc = R;
+                    if (Rc < 0) break;
+                    r = ri == nr ? Rc - 0.5f : Rc + 0.5f;   // ปรับละเอียดรอบค่าที่ดีสุด
+                }
+                if (r < 2) continue;
                 Arrays.fill(acc, 0);
                 vote(acc, gw, gh, ex, ey, eu, ev, ne, r);
                 box3(acc, S, gw, gh);
@@ -270,7 +284,8 @@ public final class PoolVision {
                 sc /= (float) (2 * Math.PI * r);
                 if (sc > bestSc) { bestSc = sc; R = r; }
             }
-            if (R < 0) return new ArrayList<>();
+            if (valid && R > 0 && Math.abs(R * st - Rf) < Rf * 0.12f) R = Rf / st;   // ค่าที่จำไว้ยังถูก: ใช้ต่อ (นิ่งกว่า)
+            if (R < 0) { lastInfo = "no-edge e" + ne; return new ArrayList<>(); }
         } else {
             R = Rf / st;
         }
@@ -322,13 +337,26 @@ public final class PoolVision {
             float lr = measureR(px, b.x, b.y, RF);
             if (lr > 0) { b.localR = lr; rs.add(lr); }
         }
-        if (est && res.size() >= 2) {
-            float rr = RF;
-            if (rs.size() >= 2) { java.util.Collections.sort(rs); rr = rs.get(rs.size() / 2); }
-            if (rr >= shortSide / 70f && rr <= shortSide / 20f) knownR = rr;
+        lastInfo = "R" + Math.round(RF) + (est ? "?" : "") + " e" + ne + " p" + peaks.length / 3;
+        if (!est && res.size() < 3) {
+            // ขนาดที่จำไว้ใช้ไม่ได้กับภาพนี้ (เช่นค่าเก่าผิด/เปลี่ยนเกม): วัดใหม่จากภาพ
+            knownR = 0;
+            return balls(px, l, t, w, h, ignore);
+        }
+        if (rs.size() >= (est ? 2 : 3)) {
+            java.util.Collections.sort(rs);
+            float rr = rs.get(rs.size() / 2);
+            if ((est || Math.abs(rr - RF) > RF * 0.12f) && rr >= shortSide / 70f && rr <= shortSide / 20f) knownR = rr;
+        } else if (est && res.size() >= 2) {
+            knownR = RF;
         }
         return res;
     }
+
+    private static int ballCalls;
+
+    /** ข้อมูลวินิจฉัยของการอ่านลูกครั้งล่าสุด (แสดงบนแถบข้อความเมื่อไม่เห็นลูก) */
+    public static volatile String lastInfo = "";
 
     /** สีผ้าเฉพาะที่ แบบไล่ระดับ (bilinear ระหว่างบล็อก) */
     private static final class BG {

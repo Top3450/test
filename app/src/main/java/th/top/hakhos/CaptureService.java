@@ -200,7 +200,7 @@ public class CaptureService extends Service {
     private int poolMsg;
 
     private boolean loadPool() {
-        PoolVision.knownR = sp.getFloat(orient + "pool_r", 0f) * sw;
+        PoolVision.knownR = 0f;   // วัดขนาดลูกใหม่ทุกครั้งที่เริ่ม (ค่าเก่าอาจผิด)
         PoolVision.knownCue = sp.getInt("pool_cue", -1);
         poolCal = sp.contains(orient + "pool_w");
         if (poolCal) {
@@ -246,12 +246,14 @@ public class CaptureService extends Service {
         lastCueAt = 0;
         poolBalls = null;
         poolLearnPending = true;
-        sp.edit().remove("p_pool_r").remove("l_pool_r").remove("pool_cue").apply();
+        sp.edit().remove("p_pool_r2").remove("l_pool_r2").remove("pool_cue").apply();
     }
     private PoolVision.Ball lastCue;
     private long lastCueAt;
 
     private int poolTicks;
+    private int poolEmpty;
+    private long lastReframe;
 
     private void poolTick() {
         try {
@@ -290,7 +292,7 @@ public class CaptureService extends Service {
                 poolBalls = PoolVision.balls(P, pl, pt, pw, ph, ign);
                 // ขนาดลูกที่วัดได้ครั้งแรก (หลังกดรี) จำไว้ใช้ทั้งเกม
                 if (PoolVision.knownR > 0 && Math.abs(PoolVision.knownR - r0) > 0.01f) {
-                    sp.edit().putFloat(orient + "pool_r", PoolVision.knownR / sw).apply();
+                    sp.edit().putFloat(orient + "pool_r2", PoolVision.knownR / sw).apply();
                     if (poolLearnPending) {
                         poolLearnPending = false;
                         post(null, "จำขนาดลูกแล้ว · ลากไม้คิวเพื่อเล็ง");
@@ -298,6 +300,14 @@ public class CaptureService extends Service {
                 }
             }
             List<PoolVision.Ball> balls = poolBalls;
+            // ไม่เห็นลูกเลยนานๆ: กรอบโต๊ะน่าจะผิด หาโต๊ะใหม่เอง (ไม่เกินทุก 20 วินาที)
+            if (balls.isEmpty()) {
+                if (++poolEmpty >= 30 && System.currentTimeMillis() - lastReframe > 20000) {
+                    poolEmpty = 0;
+                    lastReframe = System.currentTimeMillis();
+                    ui.post(() -> autoFind(false, 300));
+                }
+            } else poolEmpty = 0;
             final List<PoolVision.Ball> seenCopy = new java.util.ArrayList<>(balls);
             // อ่านเส้นเล็งสีขาวของเกม: ลูกขาว ทิศ และวงเล็ง (จุดชน) — เส้นของเราแค่ "ต่อ" จากที่เกมวาด
             PoolVision.Aim aim = PoolVision.gameAim(P, balls, pl, pt, pw, ph, lastCue);
@@ -317,7 +327,8 @@ public class CaptureService extends Service {
             if (aim == null) {
                 final int nb = balls.size();
                 ui.post(() -> overlay.setTrace(pl, pt, pw, ph, null, null,
-                        "ลากไม้คิวเพื่อเล็ง (เห็น " + nb + " ลูก)"));
+                        nb == 0 ? "ไม่เห็นลูก · แตะ ⌖ ตอนเห็นโต๊ะเต็มจอ (" + PoolVision.lastInfo + ")"
+                                : "ลากไม้คิวเพื่อเล็ง (เห็น " + nb + " ลูก)"));
                 return;
             }
             PoolVision.Trace tr = PoolVision.traceGame(aim, balls, pl, pt, pw, ph);
