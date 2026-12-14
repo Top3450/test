@@ -68,6 +68,8 @@ public class CaptureService extends Service {
     private int[] lastRead;
     private boolean haveRead, sawGreen;
     private int lastTurn, pendingTurn, stableTurn, unmatched;
+    private int[] lastLive;
+    private long unmatchedSince;
     private final SideMapper mapper = new SideMapper();
 
     @Override
@@ -854,7 +856,8 @@ public class CaptureService extends Service {
             } catch (Throwable t) {
                 Log.e(TAG, "tick", t);
             }
-            if (running) bg.postDelayed(this, sp.getInt("mode", 0) == 3 ? 90 : 250);   // สนุกเกอร์: อัปเดตเส้นถี่ขึ้น
+            int md = sp.getInt("mode", 0);
+            if (running) bg.postDelayed(this, md == 3 ? 90 : md == 0 ? 100 : 250);   // สนุกเกอร์/หมากฮอส: อ่านถี่ แบบเรียลไทม์
         }
     };
 
@@ -920,11 +923,22 @@ public class CaptureService extends Service {
         lastRead = b;
         lastTurn = turn;
         haveRead = true;
-        if (lastStable == null) {
-            final int[] seenB = b;
-            ui.post(() -> {
-                if (overlay != null) overlay.setSeen(seenB);
-            });
+        if (b != null) {
+            // จุดบนหมากตามภาพจริงทุกเฟรม (เรียลไทม์) ฮอสเอาจากที่ตามรอยไว้
+            final int[] live = b.clone();
+            int[] ls = lastStable;
+            for (int i = 0; i < 64 && ls != null; i++)
+                if (live[i] != 0 && Integer.signum(ls[i]) == live[i] && Math.abs(ls[i]) == 2) live[i] *= 2;
+            for (int i = 0; i < 64; i++) {
+                if (live[i] == 1 && (i >> 3) == 0) live[i] = 2;
+                if (live[i] == -1 && (i >> 3) == 7) live[i] = -2;
+            }
+            if (!Arrays.equals(live, lastLive)) {
+                lastLive = live;
+                ui.post(() -> {
+                    if (overlay != null) overlay.setSeen(live);
+                });
+            }
         }
         handleBoard(b, turn);
     }
@@ -967,7 +981,8 @@ public class CaptureService extends Service {
             if (legal != null) {
                 withKings = legal;
                 unmatched = 0;
-            } else if (++unmatched >= 4) {   // ภาพนิ่งเกิน ~1 วิ แต่ไม่ตรงตาเดินไหน: เชื่อภาพ
+            } else if (++unmatched == 1 ? (unmatchedSince = System.currentTimeMillis()) < 0
+                    : System.currentTimeMillis() - unmatchedSince >= 1000) {   // ภาพนิ่งเกิน ~1 วิ แต่ไม่ตรงตาเดินไหน: เชื่อภาพ
                 // ใช้ตาเดินที่ใกล้ภาพที่สุด (อ่านพลาด 1-2 ช่อง) เพื่อไม่ให้ฮอสที่เดินไปแล้วหาย
                 int[] near = nearestLegal(lastStable, occ);
                 withKings = near != null ? near : BoardReader.trackKings(lastStable, pending);
@@ -1335,8 +1350,14 @@ public class CaptureService extends Service {
                 int depth = sp.getInt("depth", 10);
                 // ค่าติดลบ = จำกัดเวลา (0.5/1 วิ): คิดลึกได้เท่าไรก็เท่านั้น
                 // ค่าบวก = หยุดทันทีที่คิดถึงความลึกที่ตั้ง (เกิน 10 วิ ใช้ผลที่ดีที่สุดที่มี)
-                Engine.Result r = depth < 0 ? engine.run(board, 1, -depth, 0, -depth, null)
-                        : engine.run(board, 1, 0, depth, 10000, null);
+                // ระหว่างคิด: โชว์ตาที่ดีที่สุด ณ ความลึกนั้นทันที แล้วค่อยปรับเมื่อคิดลึกขึ้น (เห็นตาเดินเกือบทันที)
+                Engine.Progress cb = (d, sc, bm) -> {
+                    if (g != gen || bm == null || d < 3) return;
+                    String mv = bm.cap.length > 0 ? "กิน " + bm.cap.length + " ตัว: ชมพู → เหลือง" : "เดิน ชมพู → เหลือง";
+                    post(bm, mv + " · กำลังคิด ลึก " + d + "…");
+                };
+                Engine.Result r = depth < 0 ? engine.run(board, 1, -depth, 0, -depth, cb)
+                        : engine.run(board, 1, 0, depth, 10000, cb);
                 if (g != gen) return;
                 if (r.none) {
                     post(null, "ไม่มีทางเดิน");
