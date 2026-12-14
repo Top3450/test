@@ -1059,13 +1059,8 @@ public class CaptureService extends Service {
                 }
             }
         }
-        if (bestB == null) return null;
-        int[] out = new int[64];
-        for (int i = 0; i < 64; i++) {
-            if (occ[i] == 0) continue;
-            out[i] = Integer.signum(bestB[i]) == occ[i] && Math.abs(bestB[i]) == 2 ? 2 * occ[i] : occ[i];
-        }
-        return BoardReader.trackKings(null, out);   // หมากถึงแถวสุดท้าย = ฮอส
+        // เกมเดินถูกกติกาเสมอ: ภาพต่างจากตาเดินที่ถูกกติกาแค่ 1-2 ช่อง = อ่านภาพพลาด ใช้กระดานที่ถูกกติกา
+        return bestB;
     }
 
     private static int hamming(int[] b, int[] occ) {
@@ -1350,14 +1345,9 @@ public class CaptureService extends Service {
                 int depth = sp.getInt("depth", 10);
                 // ค่าติดลบ = จำกัดเวลา (0.5/1 วิ): คิดลึกได้เท่าไรก็เท่านั้น
                 // ค่าบวก = หยุดทันทีที่คิดถึงความลึกที่ตั้ง (เกิน 10 วิ ใช้ผลที่ดีที่สุดที่มี)
-                // ระหว่างคิด: โชว์ตาที่ดีที่สุด ณ ความลึกนั้นทันที แล้วค่อยปรับเมื่อคิดลึกขึ้น (เห็นตาเดินเกือบทันที)
-                Engine.Progress cb = (d, sc, bm) -> {
-                    if (g != gen || bm == null || d < 3) return;
-                    String mv = bm.cap.length > 0 ? "กิน " + bm.cap.length + " ตัว: ชมพู → เหลือง" : "เดิน ชมพู → เหลือง";
-                    post(bm, mv + " · กำลังคิด ลึก " + d + "…");
-                };
-                Engine.Result r = depth < 0 ? engine.run(board, 1, -depth, 0, -depth, cb)
-                        : engine.run(board, 1, 0, depth, 10000, cb);
+                // โชว์เฉพาะผลที่คิดเสร็จแล้ว (ตาจากการคิดตื้นระหว่างทางอ่อนกว่า เคยทำให้ชนะน้อยลง)
+                Engine.Result r = depth < 0 ? engine.run(board, 1, -depth, 0, -depth, null)
+                        : engine.run(board, 1, 0, depth, 10000, null);
                 if (g != gen) return;
                 if (r.none) {
                     post(null, "ไม่มีทางเดิน");
