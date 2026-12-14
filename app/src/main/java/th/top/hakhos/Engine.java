@@ -47,6 +47,10 @@ public final class Engine {
     public boolean kingNear = true;
     public volatile boolean cancel = false;
     public boolean extend = true;   // ขยายการคิดในสายบังคับกิน
+    /** ค้นแบบเร็ว: เรียงตาเดินด้วย killer/history + PVS + ลดความลึกตาท้ายๆ (LMR) = คิดลึกขึ้นในเวลาเท่าเดิม */
+    public boolean fast = true;
+    private final Move[][] killers = new Move[128][2];
+    private final int[][] hist = new int[64][64];
 
     public static final int WIN = 100000;
     public static final int INF = 1000000;
@@ -367,18 +371,38 @@ public final class Engine {
                 }
             }
         }
+        boolean quiet = mv.get(0).cap.length == 0;
+        if (fast && quiet && mv.size() > 2) orderQuiet(mv, ply, tKey[ix] == key ? tMv[ix] : null);
         int best = -INF;
         Move bm = mv.get(0);
         for (int i = 0; i < mv.size(); i++) {
             Move m = mv.get(i);
-            int sc = -search(applyMove(b, m), -side, depth - 1, -beta, -alpha, ply + 1);
+            int[] nb = applyMove(b, m);
+            int sc;
+            if (!fast || i == 0) {
+                sc = -search(nb, -side, depth - 1, -beta, -alpha, ply + 1);
+            } else {
+                // ตาท้ายๆ ที่เงียบ (ไม่กิน) คิดตื้นลงก่อน ถ้าดูดีค่อยคิดเต็ม
+                int red = 0;
+                if (quiet && depth >= 3 && i >= 3 && !isKiller(m, ply)) red = (depth >= 6 && i >= 8) ? 2 : 1;
+                sc = -search(nb, -side, depth - 1 - red, -alpha - 1, -alpha, ply + 1);
+                if (!timeUp && sc > alpha && red > 0) sc = -search(nb, -side, depth - 1, -alpha - 1, -alpha, ply + 1);
+                if (!timeUp && sc > alpha && sc < beta) sc = -search(nb, -side, depth - 1, -beta, -alpha, ply + 1);
+            }
             if (timeUp) return 0;
             if (sc > best) {
                 best = sc;
                 bm = m;
             }
             if (best > alpha) alpha = best;
-            if (alpha >= beta) break;
+            if (alpha >= beta) {
+                if (fast && quiet && ply < 128) {
+                    if (killers[ply][0] == null || !same(killers[ply][0], m)) { killers[ply][1] = killers[ply][0]; killers[ply][0] = m; }
+                    hist[m.from][m.to] += depth * depth;
+                    if (hist[m.from][m.to] > 1 << 24) for (int[] hr : hist) for (int q = 0; q < 64; q++) hr[q] >>= 1;
+                }
+                break;
+            }
         }
         if (depth > 0) {
             tKey[ix] = key;
@@ -388,6 +412,32 @@ public final class Engine {
             tFlag[ix] = (byte) (best <= alpha0 ? 2 : (best >= beta0 ? 1 : 0));
         }
         return best;
+    }
+
+    private boolean isKiller(Move m, int ply) {
+        if (ply >= 128) return false;
+        Move a = killers[ply][0], c = killers[ply][1];
+        return (a != null && same(a, m)) || (c != null && same(c, m));
+    }
+
+    /** เรียงตาเงียบ: ตาจากตาราง > killer > history */
+    private void orderQuiet(List<Move> mv, int ply, Move ttm) {
+        int n = mv.size();
+        int[] sc = new int[n];
+        for (int i = 0; i < n; i++) {
+            Move m = mv.get(i);
+            if (ttm != null && same(m, ttm)) sc[i] = Integer.MAX_VALUE;
+            else if (ply < 128 && killers[ply][0] != null && same(killers[ply][0], m)) sc[i] = Integer.MAX_VALUE - 2;
+            else if (ply < 128 && killers[ply][1] != null && same(killers[ply][1], m)) sc[i] = Integer.MAX_VALUE - 3;
+            else sc[i] = hist[m.from][m.to];
+        }
+        for (int i = 1; i < n; i++) {
+            Move m = mv.get(i);
+            int v = sc[i], j = i - 1;
+            while (j >= 0 && sc[j] < v) { mv.set(j + 1, mv.get(j)); sc[j + 1] = sc[j]; j--; }
+            mv.set(j + 1, m);
+            sc[j + 1] = v;
+        }
     }
 
     private List<Move> pvOf(int[] b, int side, Move first) {
@@ -420,6 +470,8 @@ public final class Engine {
      */
     public Result run(int[] board, int side, long softMs, int minDepth, long hardMs, Progress cb) {
         Arrays.fill(tKey, 0L);
+        for (Move[] k : killers) { k[0] = null; k[1] = null; }
+        for (int[] hr : hist) Arrays.fill(hr, 0);
         nodes = 0;
         timeUp = false;
         cancel = false;
@@ -442,20 +494,39 @@ public final class Engine {
         boolean havePrev = false;
         int prev = 0;
         for (int d = 1; d <= 60; d++) {
-            int alpha = -INF, best = -INF;
+            int best = -INF;
             Move bm = root.get(0);
             boolean aborted = false;
-            for (int i = 0; i < root.size(); i++) {
-                int sc = -search(applyMove(board, root.get(i)), -side, d - 1, -INF, -alpha, 1);
-                if (timeUp) {
-                    aborted = true;
-                    break;
+            // หน้าต่างแคบรอบคะแนนรอบก่อน (คิดเร็วขึ้น) ถ้าหลุดค่อยขยาย
+            int win = fast && havePrev && d >= 4 && Math.abs(prev) < WIN - 1000 ? 60 : INF;
+            int lo = win == INF ? -INF : prev - win, hi = win == INF ? INF : prev + win;
+            while (true) {
+                int alpha = lo;
+                best = -INF;
+                bm = root.get(0);
+                for (int i = 0; i < root.size(); i++) {
+                    int[] nb = applyMove(board, root.get(i));
+                    int sc;
+                    if (!fast || i == 0) sc = -search(nb, -side, d - 1, -hi, -alpha, 1);
+                    else {
+                        sc = -search(nb, -side, d - 1, -alpha - 1, -alpha, 1);
+                        if (!timeUp && sc > alpha && sc < hi) sc = -search(nb, -side, d - 1, -hi, -alpha, 1);
+                    }
+                    if (timeUp) {
+                        aborted = true;
+                        break;
+                    }
+                    if (sc > best) {
+                        best = sc;
+                        bm = root.get(i);
+                    }
+                    if (best > alpha) alpha = best;
+                    if (alpha >= hi) break;
                 }
-                if (sc > best) {
-                    best = sc;
-                    bm = root.get(i);
-                }
-                if (best > alpha) alpha = best;
+                if (aborted) break;
+                if (best <= lo && lo > -INF) { lo = -INF; continue; }   // ต่ำกว่าหน้าต่าง: คิดใหม่แบบเต็ม
+                if (best >= hi && hi < INF) { hi = INF; continue; }
+                break;
             }
             if (aborted) break;
             bestMove = bm;
