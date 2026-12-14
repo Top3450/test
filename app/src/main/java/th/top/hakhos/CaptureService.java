@@ -83,7 +83,7 @@ public class CaptureService extends Service {
             return START_NOT_STICKY;
         }
         if (ACTION_AUTO.equals(a)) {
-            if (running) ui.post(() -> { if (sp.getInt("mode", 0) == 3) autoFind(false, 1500); else startCalibration(); });
+            if (running) ui.post(() -> autoFind(false, 1500));
             return START_NOT_STICKY;
         }
         if (ACTION_CALIB.equals(a)) {
@@ -125,7 +125,7 @@ public class CaptureService extends Service {
         nb.addAction(new Notification.Action.Builder(
                 Icon.createWithResource(this, android.R.drawable.ic_menu_edit), "จัดกรอบเอง", pi(ACTION_CALIB, 2)).build());
         nb.addAction(new Notification.Action.Builder(
-                Icon.createWithResource(this, android.R.drawable.ic_menu_search), "จัดกรอบ", pi(ACTION_AUTO, 3)).build());
+                Icon.createWithResource(this, android.R.drawable.ic_menu_search), "จัดกรอบอัตโนมัติ", pi(ACTION_AUTO, 3)).build());
         Notification n = nb.build();
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -186,9 +186,9 @@ public class CaptureService extends Service {
             else autoFind(true, 900);
         } else if (loadCalib()) {
             overlay.setBoard(bl, bt, bs);
-            overlay.show(null, "พร้อมแล้ว · แตะปุ่มลอยเพื่อจัดกรอบเอง");
+            overlay.show(null, "พร้อมแล้ว · แตะปุ่มลอยเพื่อจัดกรอบอัตโนมัติ");
         } else {
-            ui.postDelayed(this::startCalibration, 700);
+            autoFind(true, 900);
         }
     }
 
@@ -531,7 +531,7 @@ public class CaptureService extends Service {
         ui.post(() -> overlay.setPool(pl, pt, pw, ph, best, cueF, text));
     }
 
-    /* ---------- ปุ่มลอย: แตะ = จัดกรอบเอง (สนุกเกอร์: หาโต๊ะเอง), กดค้าง = จัดเอง, ลาก = ย้าย ---------- */
+    /* ---------- ปุ่มลอย: แตะ = จัดกรอบอัตโนมัติ, กดค้าง = จัดเอง, ลาก = ย้าย ---------- */
     private android.widget.TextView bubble;
     private WindowManager.LayoutParams bubbleLp;
     private volatile boolean autoBusy = false;
@@ -595,8 +595,7 @@ public class CaptureService extends Service {
                     case android.view.MotionEvent.ACTION_UP:
                         ui.removeCallbacks(longPress);
                         if (moved) sp.edit().putInt("bubX", bubbleLp.x).putInt("bubY", bubbleLp.y).apply();
-                        else if (sp.getInt("mode", 0) == 3) autoFind(false, 450);
-                        else startCalibration();   // หมากฮอส/หมากรุก: จัดกรอบเอง ไม่หาเอง
+                        else autoFind(false, 450);
                         return true;
                     default:
                         ui.removeCallbacks(longPress);
@@ -782,7 +781,7 @@ public class CaptureService extends Service {
             overlay.setBoard(bl, bt, bs);
             overlay.show(null, sw > sh ? "แนวนอน พร้อมแล้ว" : "แนวตั้ง พร้อมแล้ว");
         } else {
-            ui.postDelayed(this::startCalibration, 700);
+            autoFind(true, 900);
         }
     }
 
@@ -934,7 +933,14 @@ public class CaptureService extends Service {
         if (b == null) {
             ++noBoard;
             if (noBoard >= 4 && noBoard % 4 == 0)
-                post(null, "อ่านกระดานไม่ได้ (เห็นหมาก " + Scanner.lastCount + " ช่อง) · กดค้างปุ่มลอยเพื่อจัดกรอบเอง");
+                post(null, "ไม่พบกระดาน (เห็นหมาก " + Scanner.lastCount + " ช่อง) · กำลังหากระดานใหม่…");
+            // อ่านไม่ได้ติดกัน ~3 วิ: กรอบน่าจะไม่ตรงแล้ว หากระดานใหม่เอง (ไม่เกินทุก 20 วิ)
+            if (noBoard >= 12 && System.currentTimeMillis() - lastBoardRefind > 20000) {
+                lastBoardRefind = System.currentTimeMillis();
+                noBoard = 0;
+                haveRead = false;
+                ui.post(() -> autoFind(false, 300));
+            }
             return;
         }
         noBoard = 0;
@@ -1021,6 +1027,8 @@ public class CaptureService extends Service {
     /**
      * ตาเดิน 1–2 ตาที่ได้กระดานใกล้ภาพที่สุด (ต่างไม่เกิน 2 ช่อง): ใช้ตำแหน่งตามภาพ แต่เอาฮอสจากตาเดินนั้น
      */
+    private long lastBoardRefind;
+
     private int[] nearestLegal(int[] prev, int[] occ) {
         int best = 3;
         int[] bestB = null;
