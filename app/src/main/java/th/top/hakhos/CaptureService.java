@@ -967,8 +967,8 @@ public class CaptureService extends Service {
             if (legal != null) {
                 withKings = legal;
                 unmatched = 0;
-            } else if (++unmatched >= 10) {
-                // นิ่งนาน ~2.5 วิ แต่ไม่ตรงตาเดินไหนเป๊ะ (อ่านพลาด 1-2 ช่อง): ใช้ตาเดินที่ใกล้ภาพที่สุด เพื่อไม่ให้ฮอสที่เดินไปแล้วหาย
+            } else if (++unmatched >= 4) {   // ภาพนิ่งเกิน ~1 วิ แต่ไม่ตรงตาเดินไหน: เชื่อภาพ
+                // ใช้ตาเดินที่ใกล้ภาพที่สุด (อ่านพลาด 1-2 ช่อง) เพื่อไม่ให้ฮอสที่เดินไปแล้วหาย
                 int[] near = nearestLegal(lastStable, occ);
                 withKings = near != null ? near : BoardReader.trackKings(lastStable, pending);
                 unmatched = 0;
