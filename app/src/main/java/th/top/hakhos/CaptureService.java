@@ -924,15 +924,9 @@ public class CaptureService extends Service {
         lastTurn = turn;
         haveRead = true;
         if (b != null) {
-            // จุดบนหมากตามภาพจริงทุกเฟรม (เรียลไทม์) ฮอสเอาจากที่ตามรอยไว้
-            final int[] live = b.clone();
-            int[] ls = lastStable;
-            for (int i = 0; i < 64 && ls != null; i++)
-                if (live[i] != 0 && Integer.signum(ls[i]) == live[i] && Math.abs(ls[i]) == 2) live[i] *= 2;
-            for (int i = 0; i < 64; i++) {
-                if (live[i] == 1 && (i >> 3) == 0) live[i] = 2;
-                if (live[i] == -1 && (i >> 3) == 7) live[i] = -2;
-            }
+            // จุดล็อคกับตัวหมาก: จุดจะย้ายได้ก็ต่อเมื่อภาพอธิบายได้ด้วยตาเดินตามกติกาเท่านั้น
+            // (ฮอสพาวงแหวนไปด้วยตามตาเดิน, หมากที่ไปถึงแถวสุดท้ายกลายเป็นฮอสถาวร) ภาพแว้บ/แอนิเมชัน จุดไม่ขยับ
+            final int[] live = lockedView(b);
             if (!Arrays.equals(live, lastLive)) {
                 lastLive = live;
                 ui.post(() -> {
@@ -1043,6 +1037,28 @@ public class CaptureService extends Service {
      * ตาเดิน 1–2 ตาที่ได้กระดานใกล้ภาพที่สุด (ต่างไม่เกิน 2 ช่อง): ใช้ตำแหน่งตามภาพ แต่เอาฮอสจากตาเดินนั้น
      */
     private long lastBoardRefind;
+    private final Engine mover = new Engine();   // ใช้หาตาเดินให้จุด (แยกจากเอนจินที่กำลังคิด)
+
+    /** กระดานที่ใช้วาดจุด: ล็อคตามตัวหมากที่ตามรอยไว้ */
+    private int[] lockedView(int[] b) {
+        int[] ls = lastStable;
+        if (ls == null) return BoardReader.trackKings(null, b);
+        if (Arrays.equals(BoardReader.sign(ls), b)) return ls;
+        mover.backCap = sp.getBoolean("backCap", false);
+        mover.maxCap = sp.getBoolean("maxCap", false);
+        mover.kingNear = sp.getBoolean("kingNear", true);
+        for (int side = 1; side >= -1; side -= 2) {
+            for (Engine.Move m : mover.genMoves(ls, side)) {
+                int[] b1 = Engine.applyMove(ls, m);
+                if (Arrays.equals(BoardReader.sign(b1), b)) return b1;
+                for (Engine.Move m2 : mover.genMoves(b1, -side)) {
+                    int[] b2 = Engine.applyMove(b1, m2);
+                    if (Arrays.equals(BoardReader.sign(b2), b)) return b2;
+                }
+            }
+        }
+        return ls;   // ยังอธิบายด้วยตาเดินไม่ได้: จุดอยู่ที่เดิมไปก่อน
+    }
 
     private int[] nearestLegal(int[] prev, int[] occ) {
         int best = 3;
