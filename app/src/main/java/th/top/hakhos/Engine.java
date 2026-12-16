@@ -337,6 +337,7 @@ public final class Engine {
     }
 
     public static final int DB_WIN = 50000;
+    public static final int TB5 = 30000;
 
     private long hashOf(int[] b, int side) {
         long h = 0;
@@ -353,12 +354,23 @@ public final class Engine {
         if ((++nodes & 2047) == 0 && (System.nanoTime() > deadline || cancel || stopHelpers)) timeUp = true;
         if (timeUp) return 0;
         EgDb d = db;
-        if (d != null && ply > 0 && defaultRules() && EgDb.count(b) <= EgDb.MAX_PIECES) {
-            int v = d.probe(b, side);
-            if (v >= 0) {
+        if (d != null && ply > 0 && defaultRules()) {
+            int cnt = EgDb.count(b);
+            if (cnt <= EgDb.MAX_PIECES) {
+                int v = d.probe(b, side);
+                if (v >= 0) {
+                    if (v == 0) return 0;
+                    if (v < 128) return DB_WIN - ply - v;
+                    return -(DB_WIN - ply - (v - 128));
+                }
+            } else if (cnt == 5) {
+                int v = d.probe5(b, side);
                 if (v == 0) return 0;
-                if (v < 128) return DB_WIN - ply - v;
-                return -(DB_WIN - ply - (v - 128));
+                if (v > 0) {
+                    // ตำรา 5 ตัวรู้แค่แพ้/ชนะ: บวกคะแนนกระดานไว้ ให้ฝั่งชนะไล่แลก/เข้าฮอสจนลงตำรา 4 ตัวที่รู้ระยะชนะแน่นอน
+                    int se = Math.max(-5000, Math.min(5000, side * evalW(b)));
+                    return v == 1 ? TB5 - ply + se : -(TB5 - ply) + se;
+                }
             }
         }
         List<Move> mv = genMoves(b, side);

@@ -10,14 +10,14 @@ import java.util.List;
  */
 public final class EgDb {
     public static final int MAX_PIECES = 4;
-    private static final int[][] C = new int[33][5];
+    private static final int[][] C = new int[33][6];
     private static final int[] BASE = new int[MAX_PIECES + 1];
     private static final int SIZE;
 
     static {
         for (int n = 0; n <= 32; n++) {
             C[n][0] = 1;
-            for (int k = 1; k <= 4; k++) C[n][k] = n == 0 ? 0 : C[n - 1][k - 1] + C[n - 1][k];
+            for (int k = 1; k <= 5; k++) C[n][k] = n == 0 ? 0 : C[n - 1][k - 1] + C[n - 1][k];
         }
         int off = 0;
         for (int k = 1; k <= MAX_PIECES; k++) {
@@ -28,6 +28,9 @@ public final class EgDb {
     }
 
     public final byte[] t;
+    /** ตำรา 5 ตัว: รู้แค่ ชนะ/เสมอ/แพ้ (2 บิตต่อตำแหน่ง, เปิดจากไฟล์แบบ map ไม่กินหน่วยความจำแอพ) */
+    public volatile java.nio.ByteBuffer w5;
+    public static final int W5_BYTES = 201376 * 1024 / 4;
 
     public EgDb(byte[] t) {
         this.t = t;
@@ -81,6 +84,29 @@ public final class EgDb {
         int ix = index(p);
         if (ix < 0) return -1;
         return t[ix] & 255;
+    }
+
+    public int maxPieces() {
+        return w5 != null ? 5 : MAX_PIECES;
+    }
+
+    /** ตำแหน่ง 5 ตัวพอดี จากมุมฝั่ง side ที่เป็นตาเดิน: 0 เสมอ, 1 ชนะ, 2 แพ้, -1 ไม่มีข้อมูล */
+    public int probe5(int[] b, int side) {
+        java.nio.ByteBuffer w = w5;
+        if (w == null) return -1;
+        int k = 0, rank = 0, types = 0;
+        for (int n = 0; n < 64; n++) {
+            int i = side == 1 ? n : 63 - n;
+            int v = side == 1 ? b[i] : -b[i];
+            if (v == 0) continue;
+            if (k == 5) return -1;
+            rank += C[dark(n)][k + 1];
+            types = types * 4 + (v == 1 ? 0 : v == 2 ? 1 : v == -1 ? 2 : 3);
+            k++;
+        }
+        if (k != 5) return -1;
+        int rel = rank * 1024 + types;
+        return (w.get(rel >> 2) >> ((rel & 3) * 2)) & 3;
     }
 
     /* ---------------- สร้างฐานข้อมูล (รันบนคอมพิวเตอร์ ไม่ใช่ในมือถือ) ---------------- */

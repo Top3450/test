@@ -181,6 +181,7 @@ public class CaptureService extends Service {
             } catch (Throwable e) {
                 Log.e(TAG, "egdb", e);
             }
+            loadEg5();
         });
         bg.postDelayed(tick, 600);
         if (sp.getInt("mode", 0) == 3) {
@@ -1492,6 +1493,30 @@ public class CaptureService extends Service {
         });
     }
 
+    /** ตำราท้ายเกม 5 ตัว: แตกไฟล์จากแอพครั้งแรก (~50MB ในเครื่อง) แล้วเปิดแบบ map */
+    private void loadEg5() {
+        EgDb d = Engine.db;
+        if (d == null || d.w5 != null) return;
+        java.io.File f = new java.io.File(getFilesDir(), "egdb5w.bin");
+        try {
+            if (f.length() != EgDb.W5_BYTES) {
+                java.io.File tmp = new java.io.File(getFilesDir(), "egdb5w.tmp");
+                try (java.io.InputStream in = new org.tukaani.xz.XZInputStream(new java.io.BufferedInputStream(getAssets().open("egdb5w.bin.xz"), 1 << 16));
+                     java.io.OutputStream out = new java.io.BufferedOutputStream(new java.io.FileOutputStream(tmp), 1 << 16)) {
+                    byte[] buf = new byte[1 << 16];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                if (tmp.length() != EgDb.W5_BYTES || !tmp.renameTo(f)) { tmp.delete(); return; }
+            }
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+                d.w5 = raf.getChannel().map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, EgDb.W5_BYTES);
+            }
+        } catch (Throwable e) {
+            Log.e(TAG, "egdb5", e);
+        }
+    }
+
     private static String describe(Engine.Result r) {
         Engine.Move m = r.move;
         String mv = m.cap.length > 0 ? "กิน " + m.cap.length + " ตัว: ชมพู → เหลือง" : "เดิน ชมพู → เหลือง";
@@ -1501,6 +1526,8 @@ public class CaptureService extends Service {
         else if (r.score < -(Engine.WIN - 100)) ev = "เสียเปรียบหนัก";
         else if (r.score > Engine.DB_WIN - 300) ev = "ชนะแน่ (ตำราท้ายเกม)";
         else if (r.score < -(Engine.DB_WIN - 300)) ev = "แพ้แน่ (ตำราท้ายเกม) ยื้อให้นานสุด";
+        else if (r.score > Engine.TB5 - 6000) ev = "ชนะแน่ (ตำรา 5 ตัว)";
+        else if (r.score < -(Engine.TB5 - 6000)) ev = "แพ้แน่ (ตำรา 5 ตัว) ยื้อให้นานสุด";
         else {
             float v = r.score / 100f;
             ev = v >= 1.5f ? "ได้เปรียบมาก" : v >= 0.5f ? "ได้เปรียบ" : v > -0.5f ? "สูสี" : v > -1.5f ? "เสียเปรียบ" : "เสียเปรียบมาก";
