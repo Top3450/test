@@ -87,9 +87,9 @@ public class CalibView extends View {
         tp.setColor(0xFFFFFFFF);
     }
 
-    @Override
     private final int[] loc = new int[2];
 
+    @Override
     public boolean onTouchEvent(MotionEvent e) {
         float wx = e.getX(), wy = e.getY();          // พิกัดในหน้าต่าง (ปุ่มตกลง)
         getLocationOnScreen(loc);
