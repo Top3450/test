@@ -53,6 +53,10 @@ public class CalibView extends View {
     @Override
     protected void onDraw(Canvas cv) {
         cv.drawColor(0x33000000);
+        // กรอบเก็บเป็นพิกัดจอจริง (ตรงกับภาพที่จับ) — หน้าต่างอาจไม่ได้เริ่มที่มุมจอ จึงเลื่อนตอนวาด
+        getLocationOnScreen(loc);
+        cv.save();
+        cv.translate(-loc[0], -loc[1]);
         cv.drawRect(l, t, l + w, t + h, line);
         if (!rect) {
             float c = w / 8f;
@@ -69,6 +73,7 @@ public class CalibView extends View {
         }
         fill.setColor(0xFF00E5FF);
         cv.drawCircle(l + w, t + h, 22f * dp, fill);
+        cv.restore();
         float W = getWidth();
         fill.setColor(0xDD1B1410);
         cv.drawRoundRect(new RectF(12f * dp, 40f * dp, W - 12f * dp, 112f * dp), 12f * dp, 12f * dp, fill);
@@ -83,13 +88,17 @@ public class CalibView extends View {
     }
 
     @Override
+    private final int[] loc = new int[2];
+
     public boolean onTouchEvent(MotionEvent e) {
-        float x = e.getX(), y = e.getY();
+        float wx = e.getX(), wy = e.getY();          // พิกัดในหน้าต่าง (ปุ่มตกลง)
+        getLocationOnScreen(loc);
+        float x = wx + loc[0], y = wy + loc[1];      // พิกัดจอจริง (กรอบ)
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 lx = x;
                 ly = y;
-                if (ok.contains(x, y)) mode = 3;
+                if (ok.contains(wx, wy)) mode = 3;
                 else if (Math.hypot(x - (l + w), y - (t + h)) < 44f * dp) mode = 2;
                 else if (x >= l && x <= l + w && y >= t && y <= t + h) mode = 1;
                 else mode = 0;
@@ -111,7 +120,7 @@ public class CalibView extends View {
                 invalidate();
                 return true;
             case MotionEvent.ACTION_UP:
-                if (mode == 3 && ok.contains(x, y)) done.onDone(l, t, w, h);
+                if (mode == 3 && ok.contains(wx, wy)) done.onDone(l, t, w, h);
                 mode = 0;
                 return true;
             default:

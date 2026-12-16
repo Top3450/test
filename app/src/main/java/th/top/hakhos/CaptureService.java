@@ -269,6 +269,7 @@ public class CaptureService extends Service {
     private boolean physLoaded;
 
     private int fitTick;
+    private boolean poolManual;
     private float[] fitPrev;
 
     /** หากรอบโต๊ะใหม่จากภาพ ถ้าได้ผลตรงกัน 2 ครั้งติดและต่างจากกรอบเดิม ก็ใช้กรอบใหม่ */
@@ -371,7 +372,7 @@ public class CaptureService extends Service {
                 }
             }
             // จัดกรอบโต๊ะให้ตรงอัตโนมัติ (~ทุก 1.4 วิ): เกมเลื่อนโต๊ะ/ซูม ก็ตามทัน
-            if (observing == null && ++fitTick % 15 == 0) autoFit(P, w, h);
+            if (observing == null && !poolManual && ++fitTick % 15 == 0) autoFit(P, w, h);
             List<PoolVision.Ball> balls = poolBalls;
             loadPhys();
             if (PoolVision.gaps == null && PoolVision.knownR > 0 && mouthTry++ % 20 == 0)
@@ -673,8 +674,9 @@ public class CaptureService extends Service {
                     calibrating = false;
                     resetPoolMemory();
                     if (res != null) {
+                        poolManual = false;
                         savePool(res[0], res[1], res[2], res[3]);
-                        post(null, "ล้างความจำแล้ว · จำโต๊ะ ลูกขาว ขนาดลูกใหม่");
+                        post(null, "ล้างความจำแล้ว · จำโต๊ะ ลูกขาว ขนาดลูกใหม่ (ถ้ากรอบไม่ตรง กดค้างปุ่มลอยแล้วลากแก้)");
                     } else if (manualOnFail) {
                         startCalibration();
                     } else {
@@ -820,6 +822,7 @@ public class CaptureService extends Service {
                 }
                 calib = null;
                 resetPoolMemory();
+                poolManual = true;      // ลากเองแล้ว: ไม่ให้ระบบจัดกรอบอัตโนมัติไปทับ (จนกว่าจะแตะ ⌖ ให้หาเองอีกครั้ง)
                 savePool(nl, nt, nw, nh);
                 post(null, "บันทึกกรอบแล้ว · ล้างความจำ เริ่มจำลูกใหม่");
                 calibrating = false;

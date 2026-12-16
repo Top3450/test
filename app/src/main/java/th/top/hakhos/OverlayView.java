@@ -170,9 +170,13 @@ public class OverlayView extends View {
             }
             return;
         }
-        outline.setColor(0x6600E5FF);
-        cv.drawRect(tl, tt, tl + tw, tt + th, outline);
+        // กรอบโต๊ะ: วาดเป็นมุม 4 มุมเท่านั้น (ไม่ลากเส้นทับขอบยางทั้งเส้น จะได้ไม่รบกวนการหาขอบโต๊ะรอบถัดไป)
         outline.setColor(0x9900E5FF);
+        float cl = Math.min(tw, th) * 0.06f;
+        cv.drawLine(tl, tt, tl + cl, tt, outline); cv.drawLine(tl, tt, tl, tt + cl, outline);
+        cv.drawLine(tl + tw, tt, tl + tw - cl, tt, outline); cv.drawLine(tl + tw, tt, tl + tw, tt + cl, outline);
+        cv.drawLine(tl, tt + th, tl + cl, tt + th, outline); cv.drawLine(tl, tt + th, tl, tt + th - cl, outline);
+        cv.drawLine(tl + tw, tt + th, tl + tw - cl, tt + th, outline); cv.drawLine(tl + tw, tt + th, tl + tw, tt + th - cl, outline);
         if (shot == null || cueBall == null) return;
         float r = cueBall.d / 2f;
         line.setStrokeCap(Paint.Cap.ROUND);
