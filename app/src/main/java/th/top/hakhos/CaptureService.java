@@ -661,6 +661,8 @@ public class CaptureService extends Service {
                     }
                     r = sp.getInt("mode", 0) == 3 ? PoolVision.findTable(px, w, h)
                             : BoardFinder.find(px, w, h, sp.getInt("mode", 0) != 0);
+                    // กระดานสีเดียวมีเส้นตาราง (หมากรุกไทย): หาจากเส้นตาราง
+                    if (r == null && sp.getInt("mode", 0) != 0 && sp.getInt("mode", 0) != 3) r = BoardFinder.findGrid(px, w, h);
                 }
             } catch (Throwable t) {
                 Log.e(TAG, "autoFind", t);
@@ -1114,7 +1116,13 @@ public class CaptureService extends Service {
     private void loadProfiles() {
         profiles.clear();
         java.io.File[] fs = profDir().listFiles();
-        if (fs == null) return;
+        // หน้าตาหมากรุกไทยที่เตรียมไว้ (สกินกระดานไม้เส้นตาราง): เริ่มกลางเกมได้เลยแม้ยังไม่เคยจำ
+        try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.BufferedInputStream(getAssets().open("makruk_default.bin")))) {
+            defaultProfile = ChessVision.load(in);
+        } catch (Throwable t) {
+            Log.e(TAG, "default profile", t);
+        }
+        if (fs == null) { if (defaultProfile != null) profiles.add(defaultProfile); return; }
         java.util.Arrays.sort(fs);
         for (java.io.File f : fs) {
             try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.BufferedInputStream(new java.io.FileInputStream(f)))) {
@@ -1123,13 +1131,17 @@ public class CaptureService extends Service {
                 f.delete();
             }
         }
+        if (defaultProfile != null) profiles.add(defaultProfile);   // ไว้ท้ายสุด (ที่จำเองได้ก่อน)
     }
+
+    private ChessVision defaultProfile;
 
     private void saveProfiles() {
         java.io.File dir = profDir();
         java.io.File[] old = dir.listFiles();
         if (old != null) for (java.io.File f : old) f.delete();
         for (int i = 0; i < profiles.size(); i++) {
+            if (profiles.get(i) == defaultProfile) continue;   // ตัวที่เตรียมไว้ไม่ต้องบันทึกซ้ำ
             java.io.File f = new java.io.File(dir, String.format(java.util.Locale.US, "p%02d.bin", i));
             try (java.io.DataOutputStream o = new java.io.DataOutputStream(new java.io.BufferedOutputStream(new java.io.FileOutputStream(f)))) {
                 profiles.get(i).save(o);

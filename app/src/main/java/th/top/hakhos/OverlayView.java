@@ -265,27 +265,58 @@ public class OverlayView extends View {
         drawBanner(cv);
     }
 
+    /**
+     * แถบข้อความ: ห้ามทับกระดาน/โต๊ะเด็ดขาด (ภาพที่จับจากจอมีแถบนี้ด้วย ถ้าทับ แอพจะอ่านกระดานพลาดเอง)
+     * ลองวางเหนือ > ใต้ > ข้างที่กว้างกว่า ถ้าที่ไม่พอ ย่อตัวอักษร/แบ่งเป็น 2 บรรทัด
+     */
     private void drawBanner(Canvas cv) {
-        float bl = poolMode ? tl : this.bl, bt = poolMode ? tt : this.bt, bs = poolMode ? Math.max(tw, th) : this.bs;
-        if (banner != null) {
-            // ข้อความยาวเกินที่ว่างข้างกระดาน: ย่อตัวอักษรไม่ให้ทับกระดาน
-            tp.setTextSize(17f * dp);
-            float room = Math.max(Math.max(bl, getWidth() - (bl + bs)), Math.min(getWidth(), bs)) - 24f * dp;
-            float tw = tp.measureText(banner) + 28f * dp;
-            if (tw > room && room > 50f * dp) tp.setTextSize(17f * dp * room / tw);
-            float w = tp.measureText(banner) + 28f * dp;
-            float h = 40f * dp;
-            float y = bt - h - 10f * dp;
-            if (y < 8f * dp) y = bt + bs + 10f * dp;
-            float x = Math.max(8f * dp, (getWidth() - w) / 2f);
-            if (y + h > getHeight() - 8f * dp) { // แนวนอน: วางข้างกระดาน
-                y = 8f * dp;
-                x = bl > w + 16f * dp ? bl - w - 8f * dp : Math.min(getWidth() - w - 8f * dp, bl + bs + 8f * dp);
+        if (banner == null) return;
+        float W = getWidth() + loc[0], H = getHeight() + loc[1];   // พิกัดจอจริง (วาดหลัง translate แล้ว)
+        float x0 = loc[0], y0 = loc[1];
+        float rl, rt, rr, rb;
+        if (poolMode) {   // โต๊ะ: กันขอบรางกับหลุมด้วย
+            float pad = Math.min(tw, th) * 0.12f;
+            rl = tl - pad; rt = tt - pad; rr = tl + tw + pad; rb = tt + th + pad;
+        } else {
+            rl = bl; rt = bt; rr = bl + bs; rb = bt + bs;
+        }
+        float m = 8f * dp, h1 = 40f * dp;
+        tp.setTextSize(17f * dp);
+        String[] lines = {banner};
+        float avail, x, y;
+        int where;   // 0 บน 1 ล่าง 2 ซ้าย 3 ขวา
+        if (rt - y0 >= h1 + 2 * m) where = 0;
+        else if (H - rb >= h1 + 2 * m) where = 1;
+        else where = (rl - x0) >= (W - rr) ? 2 : 3;
+        avail = where <= 1 ? (W - x0) - 2 * m : (where == 2 ? rl - x0 : W - rr) - 2 * m;
+        avail = Math.max(avail, 60f * dp);
+        float need = tp.measureText(banner) + 28f * dp;
+        if (need > avail) {
+            float size = 17f * dp * avail / need;
+            if (size < 11f * dp) {
+                // แบ่ง 2 บรรทัดที่ " · " ใกล้กลางที่สุด
+                int mid = banner.length() / 2, cut = -1;
+                for (int i = 0; i < banner.length() - 2; i++) {
+                    if (banner.startsWith(" · ", i) && (cut < 0 || Math.abs(i - mid) < Math.abs(cut - mid))) cut = i;
+                }
+                if (cut < 0) cut = banner.lastIndexOf(' ', mid) > 0 ? banner.lastIndexOf(' ', mid) : mid;
+                lines = new String[]{banner.substring(0, cut).trim(), banner.substring(cut).replaceFirst("^ · ", "").trim()};
+                float lw = Math.max(tp.measureText(lines[0]), tp.measureText(lines[1])) + 28f * dp;
+                size = lw > avail ? 17f * dp * avail / lw : 17f * dp;
             }
-            cv.drawRoundRect(new RectF(x, y, x + w, y + h), 12f * dp, 12f * dp, bg);
-            cv.drawText(banner, x + 14f * dp, y + h * 0.68f, tp);
+            tp.setTextSize(Math.max(9f * dp, size));
         }
-        }
+        float lw = 0;
+        for (String ln : lines) lw = Math.max(lw, tp.measureText(ln));
+        float w = lw + 28f * dp, lh = tp.getTextSize() * 1.35f, h = Math.max(h1 * (tp.getTextSize() / (17f * dp)), lh * lines.length + 12f * dp);
+        if (where == 0) { y = rt - h - m; x = Math.max(x0 + m, Math.min(W - w - m, (rl + rr - w) / 2f)); }
+        else if (where == 1) { y = rb + m; x = Math.max(x0 + m, Math.min(W - w - m, (rl + rr - w) / 2f)); }
+        else if (where == 2) { y = y0 + m; x = Math.max(x0 + m, rl - w - m); }
+        else { y = y0 + m; x = Math.min(W - w - m, rr + m); }
+        cv.drawRoundRect(new RectF(x, y, x + w, y + h), 12f * dp, 12f * dp, bg);
+        float ty = y + (h - lh * lines.length) / 2f + lh * 0.78f;
+        for (String ln : lines) { cv.drawText(ln, x + 14f * dp, ty, tp); ty += lh; }
+    }
 
     private RectF cellRect(int idx, float cell) {
         int r = idx >> 3, c = idx & 7;
