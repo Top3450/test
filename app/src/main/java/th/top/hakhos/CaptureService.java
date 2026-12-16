@@ -172,6 +172,16 @@ public class CaptureService extends Service {
         addBubble();
         bg.post(this::loadProfiles);
         bg.post(() -> {
+            // ตารางรูปแบบหมากที่เทรนไว้ (ชนะเอนจินเดิม ~57% ที่ความลึกเท่ากัน, ~54% ที่เวลาเท่ากัน)
+            try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.BufferedInputStream(getAssets().open("pat.bin")))) {
+                short[] p = new short[Engine.NPC * Engine.NPS];
+                for (int i = 0; i < p.length; i++) p[i] = in.readShort();
+                Engine.DEFAULT_PAT = p;
+                engine.w = Engine.PAT_W;
+                engine.pat = p;
+            } catch (Throwable e) {
+                Log.e(TAG, "pat", e);
+            }
             if (Engine.db != null) return;
             try (java.io.InputStream in = new java.util.zip.GZIPInputStream(getAssets().open("egdb4.bin.gz"), 1 << 16)) {
                 byte[] t = new byte[EgDb.size()];

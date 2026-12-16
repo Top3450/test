@@ -256,6 +256,9 @@ public final class Engine {
     // จูนจาก 1,083,630 ตำแหน่งในเกมเล่นกับตัวเอง 30,000 เกม: ชนะชุดเดิม 58% (300 เกม ลึก 5)
     public static final int[] DEFAULT_W = {400, 755, 41, 11, 17, 35, 127, 172, -31, 165, 138, 187, 65, -47,
             85, 11, 13, -78, 302, 5, 29, -2, -8, 274, -25};   // เทรนเพิ่ม 10,000 เกมไม่ซ้ำ (เปิดเกมสุ่ม 10 ตา) + ตำแหน่งเดิม 1.08 ล้าน
+    /** น้ำหนัก 25 ค่าที่เทรนคู่กับตารางรูปแบบ (80,000 เกม, 2 ล้านตำแหน่ง) ใช้เมื่อโหลดตารางรูปแบบได้ */
+    public static final int[] PAT_W = {400, 957, 7, -6, 16, 35, 162, 342, 47, 136, 29, 192, 74, -37, 103, -40, 50, -183,
+            145, 31, 37, 12, 17, 78, -114};
     public int[] w = DEFAULT_W.clone();
     public static volatile EgDb db;
     private final int[] fbuf = new int[NF];
@@ -329,7 +332,44 @@ public final class Engine {
         features(b, fbuf);
         int s = 0;
         for (int i = 0; i < NF; i++) s += w[i] * fbuf[i];
-        return s >> 2;
+        s >>= 2;
+        short[] p = pat;
+        if (p != null) s += patScore(b, p);
+        return s;
+    }
+
+    /* ---------- รูปแบบหมากเฉพาะที่ (เทรนจากเกม): หมากกลาง + 4 ช่องทแยงรอบตัว ที่ 18 จุดในกระดาน ---------- */
+    public static final int NPC = 18, NPS = 243;
+    public static final int[][] PQ = new int[NPC][5];
+    /** ตารางคะแนนรูปแบบ (null = ไม่ใช้) */
+    public static volatile short[] DEFAULT_PAT;
+    public short[] pat = DEFAULT_PAT;
+
+    static {
+        int n = 0;
+        for (int r = 1; r <= 6; r++)
+            for (int c = 1; c <= 6; c++) {
+                if (((r + c) & 1) == 0) continue;
+                int i = r * 8 + c;
+                PQ[n++] = new int[]{i, i - 9, i - 7, i + 7, i + 9};
+            }
+    }
+
+    /** ดัชนีรูปแบบจากมุมฝั่ง +1 (ip) และฝั่ง -1 (im, หมุนกระดาน) ของจุดที่ c */
+    public static int patIndex(int[] b, int c, int side) {
+        int[] q = PQ[c];
+        int ix = 0;
+        for (int j = 0; j < 5; j++) {
+            int v = side == 1 ? b[q[j]] : -b[63 - q[j]];
+            ix = ix * 3 + (v == 0 ? 0 : v > 0 ? 1 : 2);
+        }
+        return c * NPS + ix;
+    }
+
+    public static int patScore(int[] b, short[] p) {
+        int s = 0;
+        for (int c = 0; c < NPC; c++) s += p[patIndex(b, c, 1)] - p[patIndex(b, c, -1)];
+        return s;
     }
 
     private boolean defaultRules() {
@@ -511,6 +551,7 @@ public final class Engine {
             Engine h = helpers[i];
             h.tt = tt;
             h.w = w;
+            h.pat = pat;
             h.backCap = backCap; h.maxCap = maxCap; h.kingNear = kingNear; h.extend = extend; h.fast = fast;
             h.threads = 1;
             h.stopHelpers = false;
