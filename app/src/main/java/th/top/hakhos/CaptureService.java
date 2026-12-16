@@ -745,7 +745,9 @@ public class CaptureService extends Service {
         if (!running) return;
         int ow = sw, oh = sh;
         readMetrics();
-        if (ow == sw && oh == sh) return;
+        ImageReader rd = reader;
+        boolean sizeOk = rd == null || (rd.getWidth() == sw && rd.getHeight() == sh);
+        if (ow == sw && oh == sh && sizeOk) return;
         gen++;
         engine.cancel = true;
         final int w = sw, h = sh, dd = dpi;
@@ -874,6 +876,8 @@ public class CaptureService extends Service {
             inPool = false;
             ui.post(() -> overlay.clearPool());
         }
+        // ทุก ~1.5 วิ: เช็คว่าขนาดภาพที่จับยังตรงกับจอจริง (หมุนจอ/เปลี่ยนแอพแล้วระบบไม่แจ้ง = ภาพเพี้ยนทั้งภาพ)
+        if (++sizeCheck % 15 == 0) ui.post(this::onRotate);
         if (calibrating || !calibrated || reader == null) return;
         Image img = reader.acquireLatestImage();
         if (img == null) {
@@ -943,8 +947,14 @@ public class CaptureService extends Service {
     private void handleBoard(int[] b, int turn) {
         if (b == null) {
             ++noBoard;
+            if (noBoard == 4) {
+                lastLive = null;
+                ui.post(() -> { if (overlay != null) overlay.setSeen(null); });   // อ่านไม่ได้: ไม่โชว์จุดเก่าค้าง
+            }
+            ImageReader rd = reader;
             if (noBoard >= 4 && noBoard % 4 == 0)
-                post(null, "ไม่พบกระดาน (เห็นหมาก " + Scanner.lastCount + " ช่อง) · กำลังหากระดานใหม่…");
+                post(null, "เห็นหมาก " + Scanner.lastCount + " · ภาพ " + (rd == null ? "-" : rd.getWidth() + "x" + rd.getHeight())
+                        + " · จอ " + sw + "x" + sh + " · ไม่พบกระดาน กำลังหาใหม่…");
             // อ่านไม่ได้ติดกัน ~3 วิ: กรอบน่าจะไม่ตรงแล้ว หากระดานใหม่เอง (ไม่เกินทุก 20 วิ)
             if (noBoard >= 12 && System.currentTimeMillis() - lastBoardRefind > 20000) {
                 lastBoardRefind = System.currentTimeMillis();
@@ -1040,6 +1050,7 @@ public class CaptureService extends Service {
      * ตาเดิน 1–2 ตาที่ได้กระดานใกล้ภาพที่สุด (ต่างไม่เกิน 2 ช่อง): ใช้ตำแหน่งตามภาพ แต่เอาฮอสจากตาเดินนั้น
      */
     private long lastBoardRefind;
+    private int sizeCheck;
     private final Engine mover = new Engine(false);   // ใช้หาตาเดินให้จุด (แยกจากเอนจินที่กำลังคิด)
 
     /** กระดานที่ใช้วาดจุด: ล็อคตามตัวหมากที่ตามรอยไว้ */
