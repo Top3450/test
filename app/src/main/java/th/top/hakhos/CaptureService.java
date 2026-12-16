@@ -1040,7 +1040,7 @@ public class CaptureService extends Service {
      * ตาเดิน 1–2 ตาที่ได้กระดานใกล้ภาพที่สุด (ต่างไม่เกิน 2 ช่อง): ใช้ตำแหน่งตามภาพ แต่เอาฮอสจากตาเดินนั้น
      */
     private long lastBoardRefind;
-    private final Engine mover = new Engine();   // ใช้หาตาเดินให้จุด (แยกจากเอนจินที่กำลังคิด)
+    private final Engine mover = new Engine(false);   // ใช้หาตาเดินให้จุด (แยกจากเอนจินที่กำลังคิด)
 
     /** กระดานที่ใช้วาดจุด: ล็อคตามตัวหมากที่ตามรอยไว้ */
     private int[] lockedView(int[] b) {
@@ -1361,6 +1361,8 @@ public class CaptureService extends Service {
                 engine.backCap = sp.getBoolean("backCap", false);
                 engine.maxCap = sp.getBoolean("maxCap", false);
                 engine.kingNear = sp.getBoolean("kingNear", true);
+                // ใช้หลายแกนของมือถือคิดพร้อมกัน (เว้นไว้ให้ตัวอ่านจอกับหน้าจอ)
+                engine.threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 2));
                 int depth = sp.getInt("depth", 10);
                 // ค่าติดลบ = จำกัดเวลา (0.5/1 วิ): คิดลึกได้เท่าไรก็เท่านั้น
                 // ค่าบวก = หยุดทันทีที่คิดถึงความลึกที่ตั้ง (เกิน 10 วิ ใช้ผลที่ดีที่สุดที่มี)

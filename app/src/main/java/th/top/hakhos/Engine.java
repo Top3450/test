@@ -61,16 +61,33 @@ public final class Engine {
 
     private final long[][] zob = new long[64][5];
     private final long zSide;
-    private final long[] tKey = new long[TT_SIZE];
-    private final int[] tScore = new int[TT_SIZE];
-    private final byte[] tDepth = new byte[TT_SIZE];
-    private final byte[] tFlag = new byte[TT_SIZE];
-    private final Move[] tMv = new Move[TT_SIZE];
+    /** ตารางจำผลที่คิดแล้ว ใช้ร่วมกันหลายเธรด (ตรวจความถูกต้องด้วย key ^ data กันข้อมูลชนกัน) */
+    static final class Table {
+        final long[] key = new long[TT_SIZE];
+        final long[] data = new long[TT_SIZE];
+        final Move[] mv = new Move[TT_SIZE];
+    }
+
+    private Table tt;
+    /** จำนวนเธรดที่ใช้คิด (มือถือมีหลายแกน): เธรดเสริมคิดตำแหน่งเดียวกันแล้วแชร์ตารางจำ ทำให้เธรดหลักคิดได้ลึกขึ้น */
+    public int threads = 1;
+    private Engine[] helpers;
+    private volatile boolean stopHelpers;
+
+    private static long pack(int score, int depth, int flag) {
+        return (score & 0xFFFFFFFFL) | ((long) (depth & 0xFF) << 32) | ((long) (flag & 0xFF) << 40);
+    }
     private long nodes;
     private boolean timeUp;
     private long deadline;
 
     public Engine() {
+        this(true);
+    }
+
+    /** withTable = false: ไม่จองตารางจำ (ใช้กับเธรดเสริมที่แชร์ตารางของเธรดหลัก / ตัวหาตาเดินอย่างเดียว) */
+    public Engine(boolean withTable) {
+        if (withTable) tt = new Table();
         SplittableRandom r = new SplittableRandom(0x9E3779B97F4A7C15L);
         for (int i = 0; i < 64; i++) for (int j = 0; j < 5; j++) zob[i][j] = r.nextLong();
         zSide = r.nextLong();
@@ -333,7 +350,7 @@ public final class Engine {
     }
 
     private int search(int[] b, int side, int depth, int alpha, int beta, int ply) {
-        if ((++nodes & 2047) == 0 && (System.nanoTime() > deadline || cancel)) timeUp = true;
+        if ((++nodes & 2047) == 0 && (System.nanoTime() > deadline || cancel || stopHelpers)) timeUp = true;
         if (timeUp) return 0;
         EgDb d = db;
         if (d != null && ply > 0 && defaultRules() && EgDb.count(b) <= EgDb.MAX_PIECES) {
@@ -353,15 +370,17 @@ public final class Engine {
         int alpha0 = alpha, beta0 = beta;
         long key = hashOf(b, side);
         int ix = (int) (key & (TT_SIZE - 1));
-        if (tKey[ix] == key && depth > 0) {
-            if (tDepth[ix] >= depth) {
-                int f = tFlag[ix], sc = tScore[ix];
+        long td = tt.data[ix];
+        boolean hit = (tt.key[ix] ^ td) == key;
+        if (hit && depth > 0) {
+            if ((int) ((td >>> 32) & 0xFF) >= depth) {
+                int f = (int) ((td >>> 40) & 0xFF), sc = (int) td;
                 if (f == 0) return sc;
                 if (f == 1) alpha = Math.max(alpha, sc);
                 else beta = Math.min(beta, sc);
                 if (alpha >= beta) return sc;
             }
-            Move t = tMv[ix];
+            Move t = tt.mv[ix];
             if (t != null) {
                 for (int i = 0; i < mv.size(); i++) {
                     if (same(mv.get(i), t)) {
@@ -372,7 +391,7 @@ public final class Engine {
             }
         }
         boolean quiet = mv.get(0).cap.length == 0;
-        if (fast && quiet && mv.size() > 2) orderQuiet(mv, ply, tKey[ix] == key ? tMv[ix] : null);
+        if (fast && quiet && mv.size() > 2) orderQuiet(mv, ply, hit ? tt.mv[ix] : null);
         int best = -INF;
         Move bm = mv.get(0);
         for (int i = 0; i < mv.size(); i++) {
@@ -405,11 +424,10 @@ public final class Engine {
             }
         }
         if (depth > 0) {
-            tKey[ix] = key;
-            tScore[ix] = best;
-            tMv[ix] = bm;
-            tDepth[ix] = (byte) depth;
-            tFlag[ix] = (byte) (best <= alpha0 ? 2 : (best >= beta0 ? 1 : 0));
+            long pd = pack(best, depth, best <= alpha0 ? 2 : (best >= beta0 ? 1 : 0));
+            tt.mv[ix] = bm;
+            tt.data[ix] = pd;
+            tt.key[ix] = key ^ pd;
         }
         return best;
     }
@@ -448,10 +466,10 @@ public final class Engine {
         for (int i = 0; i < 11; i++) {
             long key = hashOf(cur, s);
             int ix = (int) (key & (TT_SIZE - 1));
-            if (tKey[ix] != key || tMv[ix] == null) break;
+            if ((tt.key[ix] ^ tt.data[ix]) != key || tt.mv[ix] == null) break;
             Move found = null;
             for (Move x : genMoves(cur, s)) {
-                if (same(x, tMv[ix])) {
+                if (same(x, tt.mv[ix])) {
                     found = x;
                     break;
                 }
@@ -469,7 +487,45 @@ public final class Engine {
      * (ใช้เวลาได้ถึง hardMs). ตรวจ cancel ระหว่างคิด
      */
     public Result run(int[] board, int side, long softMs, int minDepth, long hardMs, Progress cb) {
-        Arrays.fill(tKey, 0L);
+        if (threads <= 1 || genMoves(board, side).size() <= 1) return runMain(board, side, softMs, minDepth, hardMs, cb, 0);
+        if (helpers == null || helpers.length != threads - 1) {
+            helpers = new Engine[threads - 1];
+            for (int i = 0; i < helpers.length; i++) helpers[i] = new Engine(false);
+        }
+        Arrays.fill(tt.key, 0L);
+        Arrays.fill(tt.data, 0L);
+        Thread[] ts = new Thread[helpers.length];
+        for (int i = 0; i < helpers.length; i++) {
+            Engine h = helpers[i];
+            h.tt = tt;
+            h.w = w;
+            h.backCap = backCap; h.maxCap = maxCap; h.kingNear = kingNear; h.extend = extend; h.fast = fast;
+            h.threads = 1;
+            h.stopHelpers = false;
+            final int off = i + 1;
+            ts[i] = new Thread(() -> h.runMain(board, side, Math.max(softMs, hardMs) * 2 + 1000, 0, Math.max(softMs, hardMs) * 2 + 1000, null, off));
+            ts[i].setPriority(Thread.NORM_PRIORITY - 1);
+            ts[i].start();
+        }
+        Result r;
+        try {
+            r = runMain(board, side, softMs, minDepth, hardMs, cb, -1);
+        } finally {
+            for (Engine h : helpers) h.stopHelpers = true;
+            for (Thread t : ts) { try { t.join(200); } catch (InterruptedException ignored) { } }
+        }
+        long total = r.nodes;
+        for (Engine h : helpers) total += h.nodes;
+        r.nodes = total;
+        return r;
+    }
+
+    /** helper >= 1 = เธรดเสริม (เริ่มคิดเยื้องความลึก), 0 = เธรดเดียว, -1 = เธรดหลักที่มีเธรดเสริม (ไม่ล้างตาราง) */
+    private Result runMain(int[] board, int side, long softMs, int minDepth, long hardMs, Progress cb, int helper) {
+        if (helper == 0) {
+            Arrays.fill(tt.key, 0L);
+            Arrays.fill(tt.data, 0L);
+        }
         for (Move[] k : killers) { k[0] = null; k[1] = null; }
         for (int[] hr : hist) Arrays.fill(hr, 0);
         nodes = 0;
@@ -493,7 +549,8 @@ public final class Engine {
         int bestScore = 0, doneDepth = 0;
         boolean havePrev = false;
         int prev = 0;
-        for (int d = 1; d <= 60; d++) {
+        for (int d = helper > 0 ? 1 + (helper & 1) : 1; d <= 60; d++) {
+            if (helper > 0 && stopHelpers) break;
             int best = -INF;
             Move bm = root.get(0);
             boolean aborted = false;
