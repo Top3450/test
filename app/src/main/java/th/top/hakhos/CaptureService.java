@@ -1357,8 +1357,11 @@ public class CaptureService extends Service {
         exec.submit(() -> {
             try {
                 if (uci == null) uci = new UciEngine(getApplicationInfo().nativeLibraryDir + "/libfairy.so");
+                ensureNet(game.makruk);
+                uci.setEvalFiles(evalFiles());
                 int d = sp.getInt("depth", 10);
-                int ms = d < 0 ? -d : d <= 8 ? 700 : d <= 10 ? 1500 : 4000;   // ค่าติดลบ = เวลาคิด (มิลลิวินาที)
+                // ค่าติดลบ = เวลาคิด (มิลลิวินาที) แต่หมากรุกคิดอย่างน้อย 2 วิ
+                int ms = d < 0 ? Math.max(2000, -d) : d <= 8 ? 1500 : d <= 10 ? 3000 : 6000;
                 UciEngine.Best r = uci.best(var, fen, ms);
                 if (g != gen) return;
                 if (r.move == null) {
@@ -1374,12 +1377,80 @@ public class CaptureService extends Service {
                     ev = v >= 1.5f ? "ได้เปรียบมาก" : v >= 0.5f ? "ได้เปรียบ" : v > -0.5f ? "สูสี" : v > -1.5f ? "เสียเปรียบ" : "เสียเปรียบมาก";
                 }
                 String promo = r.move.length() > 4 ? " · เลื่อนขั้น" : "";
-                post(new Engine.Move(sq[0], sq[1], new int[0]), "เดิน ชมพู → เหลือง" + promo + " · " + ev);
+                String nn = uci.nnueOn ? " · สมอง NNUE" : netPct >= 0 ? " · โหลดสมอง " + netPct + "%" : "";
+                post(new Engine.Move(sq[0], sq[1], new int[0]), "เดิน ชมพู → เหลือง" + promo + " · " + ev + nn);
             } catch (Throwable t) {
                 Log.e(TAG, "chess", t);
                 post(null, "เอนจินหมากรุกเริ่มไม่ได้: " + t.getClass().getSimpleName());
             }
         });
+    }
+
+    /* ---------- สมอง NNUE ของ Fairy-Stockfish (โหลดครั้งเดียว เก็บไว้ในเครื่อง ไม่ทำให้ไฟล์แอพใหญ่) ---------- */
+    private static final String[][] NETS = {
+            {"makruk-a8c621e24a8c.nnue", "https://raw.githubusercontent.com/fairy-stockfish/Fairy-Stockfish-NNUE/master/makruk-a8c621e24a8c.nnue", "47721376"},
+            {"nn-3475407dc199.nnue", "https://raw.githubusercontent.com/official-stockfish/networks/master/nn-3475407dc199.nnue", "47721371"}};
+    private volatile boolean netBusy;
+    private volatile int netPct = -1;
+    private long netRetryAt;
+
+    private java.io.File netDir() {
+        java.io.File d = new java.io.File(getFilesDir(), "nnue");
+        d.mkdirs();
+        return d;
+    }
+
+    private String evalFiles() {
+        StringBuilder sb = new StringBuilder();
+        for (String[] n : NETS) {
+            java.io.File f = new java.io.File(netDir(), n[0]);
+            if (f.length() != Long.parseLong(n[2])) continue;
+            if (sb.length() > 0) sb.append(':');
+            sb.append(f.getAbsolutePath());
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
+    /** ยังไม่มีสมองของหมากชนิดนี้: โหลดเบื้องหลัง (ต่อจากที่ค้างได้ถ้าเน็ตหลุด) ระหว่างนั้นใช้แบบเดิมไปก่อน */
+    private void ensureNet(boolean makruk) {
+        final String[] n = NETS[makruk ? 0 : 1];
+        final long size = Long.parseLong(n[2]);
+        final java.io.File f = new java.io.File(netDir(), n[0]);
+        if (f.length() == size || netBusy || android.os.SystemClock.elapsedRealtime() < netRetryAt) return;
+        netBusy = true;
+        new Thread(() -> {
+            java.io.File part = new java.io.File(f.getPath() + ".part");
+            try {
+                long have = part.exists() ? part.length() : 0;
+                if (have > size) { part.delete(); have = 0; }
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(n[1]).openConnection();
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(30000);
+                if (have > 0) c.setRequestProperty("Range", "bytes=" + have + "-");
+                int code = c.getResponseCode();
+                if (code == 200) have = 0;          // เซิร์ฟเวอร์ไม่ให้ต่อ: เริ่มใหม่
+                else if (code != 206) throw new java.io.IOException("HTTP " + code);
+                try (java.io.InputStream in = c.getInputStream();
+                     java.io.FileOutputStream out = new java.io.FileOutputStream(part, have > 0)) {
+                    byte[] buf = new byte[1 << 16];
+                    int r;
+                    while ((r = in.read(buf)) > 0) {
+                        out.write(buf, 0, r);
+                        have += r;
+                        netPct = (int) (have * 100 / size);
+                    }
+                }
+                if (part.length() != size) throw new java.io.IOException("size " + part.length());
+                if (!part.renameTo(f)) throw new java.io.IOException("rename");
+                netPct = -1;
+            } catch (Throwable t) {
+                Log.e(TAG, "nnue", t);
+                if (part.length() > size) part.delete();
+                netRetryAt = android.os.SystemClock.elapsedRealtime() + 30000;   // เน็ตหลุด: ลองต่อใหม่อีก 30 วิ
+            } finally {
+                netBusy = false;
+            }
+        }, "nnue").start();
     }
 
     private static int count(int[] b, int side) {

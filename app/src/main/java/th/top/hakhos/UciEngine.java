@@ -20,6 +20,10 @@ public final class UciEngine {
     private BufferedWriter out;
     private BufferedReader in;
     private String variant = "";
+    private volatile String evalFiles;      // ไฟล์สมอง NNUE (หลายไฟล์คั่นด้วย :)
+    private String sentEval;
+    private boolean nnueBroken;             // โหลด NNUE แล้วเอนจินล้ม: กลับไปใช้แบบเดิม
+    public volatile boolean nnueOn;
 
     public UciEngine(String path) {
         this.path = path;
@@ -47,13 +51,40 @@ public final class UciEngine {
         variant = "";
         send("uci");
         waitFor("uciok");
-        send("setoption name Threads value 2");
-        send("setoption name Hash value 64");
+        // ใช้หลายแกน (เว้นไว้ให้ตัวอ่านจอกับหน้าจอ) และตารางจำตำแหน่งใหญ่ขึ้น
+        int th = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 2));
+        send("setoption name Threads value " + th);
+        send("setoption name Hash value 128");
+        sentEval = null;
+        nnueOn = false;
+    }
+
+    public void setEvalFiles(String files) {
+        evalFiles = files;
+    }
+
+    public synchronized Best best(String var, String fen, int movetimeMs) throws IOException {
+        try {
+            return bestOnce(var, fen, movetimeMs);
+        } catch (IOException e) {
+            if (sentEval == null) throw e;
+            // ไฟล์สมองใช้ไม่ได้: ปิด NNUE แล้วคิดใหม่แบบเดิม
+            nnueBroken = true;
+            if (proc != null) proc.destroy();
+            proc = null;
+            return bestOnce(var, fen, movetimeMs);
+        }
     }
 
     /** คิดตาที่ดีที่สุด. stop() จากเธรดอื่นทำให้ตอบเร็วขึ้น */
-    public synchronized Best best(String var, String fen, int movetimeMs) throws IOException {
+    private Best bestOnce(String var, String fen, int movetimeMs) throws IOException {
         ensureStarted();
+        String ef = evalFiles;
+        if (!nnueBroken && ef != null && !ef.equals(sentEval)) {
+            send("setoption name EvalFile value " + ef);
+            sentEval = ef;
+            variant = "";   // ให้โหลดสมองของหมากชนิดนี้ใหม่
+        }
         if (!var.equals(variant)) {
             send("setoption name UCI_Variant value " + var);
             variant = var;
@@ -65,6 +96,8 @@ public final class UciEngine {
         Best b = new Best();
         String line;
         while ((line = in.readLine()) != null) {
+            if (line.startsWith("info string NNUE evaluation using")) nnueOn = true;
+            else if (line.startsWith("info string classical evaluation")) nnueOn = false;
             if (line.startsWith("info") && line.contains(" score ")) {
                 String[] t = line.split(" ");
                 for (int i = 0; i < t.length - 1; i++) {

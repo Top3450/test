@@ -33,6 +33,11 @@ jobs:
           printf 'uci\nsetoption name UCI_Variant value makruk\nisready\nposition fen rnsmksnr/8/pppppppp/8/8/PPPPPPPP/8/RNSKMSNR w - - 0 1\ngo movetime 300\n' > t2
           (cat t1; sleep 2) | ./fsf-host/src/stockfish | grep bestmove
           (cat t2; sleep 2) | ./fsf-host/src/stockfish | grep bestmove
+          # สมอง NNUE หมากรุกไทย (แอพโหลดไฟล์นี้เองตอนใช้ครั้งแรก): ตรวจว่าเอนจินโหลดได้
+          curl -fsSL -o fsf-host/src/makruk-a8c621e24a8c.nnue https://raw.githubusercontent.com/fairy-stockfish/Fairy-Stockfish-NNUE/master/makruk-a8c621e24a8c.nnue
+          printf 'uci\nsetoption name EvalFile value makruk-a8c621e24a8c.nnue\nsetoption name UCI_Variant value makruk\nisready\nposition fen rnsmksnr/8/pppppppp/8/8/PPPPPPPP/8/RNSKMSNR w - - 0 1\ngo movetime 500\n' > t3
+          (cd fsf-host/src && (cat ../../t3; sleep 3) | ./stockfish) | tee o3 | grep -E "NNUE|bestmove"
+          grep -q "NNUE evaluation using makruk" o3
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
       - name: Publish APK
