@@ -1159,7 +1159,7 @@ public class CaptureService extends Service {
         float bestD = Float.MAX_VALUE;
         for (ChessVision p : profiles) {
             if (p.makruk != makruk) continue;
-            char[] b = p.classify(cells);
+            char[] b = p.classifyFixed(cells);
             if (!ChessGame.plausible(b)) continue;
             if (p.lastAvgDist < bestD) {
                 bestD = p.lastAvgDist;
@@ -1217,7 +1217,8 @@ public class CaptureService extends Service {
 
     private void chessCells(ChessVision.Cell[] cells, boolean makruk) {
         // แตะปุ่มลอยกลางเกม (หมากไม่ครบ 32) = แค่จัดกรอบ ไม่ล้างสิ่งที่ติดตามไว้
-        boolean isStart = (forceLearn && ChessVision.countPieces(cells) >= 30) || ChessVision.isStart(cells, makruk);
+        boolean isStart = (forceLearn && ChessVision.countPieces(cells) >= 30 && ChessVision.nearStart(cells, makruk))
+                || ChessVision.isStart(cells, makruk);
         forceLearn = false;
         if (isStart && (cgame == null || !atStart || cgame.makruk != makruk)) {
             // เกมใหม่: จำหน้าตาหมากจากตำแหน่งเริ่ม
@@ -1251,6 +1252,16 @@ public class CaptureService extends Service {
             gen++;
             if (uci != null) uci.stop();
             if (!cvis.learned) {
+                // จำจากจอนี้ไม่ได้: ใช้สกินที่เคยจำ/ที่เตรียมไว้ ถ้าอ่านตำแหน่งเริ่มได้ถูก
+                for (ChessVision p : profiles) {
+                    if (p.makruk != makruk) continue;
+                    char[] b = p.classifyFixed(cells);
+                    int diff = 0;
+                    for (int i = 0; i < 64; i++) if (b[i] != lab[i]) diff++;
+                    if (diff <= 3) { cvis = p; break; }
+                }
+            }
+            if (!cvis.learned) {
                 post(null, "จำหน้าตาหมากไม่ได้ ลองจัดกรอบใหม่");
                 cgame = null;
                 return;
@@ -1267,7 +1278,8 @@ public class CaptureService extends Service {
                 return;
             }
             if (waitMsg % 8 == 1) post(null, "ยังไม่จำหมาก (เห็นหมาก ~" + ChessVision.countPieces(cells)
-                    + " ตัว) · ตอนหมากอยู่ตำแหน่งเริ่ม แตะปุ่มลอย ⌖");
+                    + " ตัว · สกินที่มี " + profiles.size()
+                    + " แบบ) · ตอนหมากอยู่ตำแหน่งเริ่ม แตะปุ่มลอย ⌖");
             return;
         }
         char[] col = cvis.colors(cells);
@@ -1286,7 +1298,12 @@ public class CaptureService extends Service {
                 cgame.playerWhite = bottomMoved;
                 cgame.reset();
                 char[] lab = labelsFor(cgame);
-                cvis.learn(startCells, lab);
+                if (profiles.isEmpty() || cvis != defaultProfile) {
+                    ChessVision re = new ChessVision();
+                    re.makruk = makruk;
+                    re.learn(startCells, lab);
+                    if (re.learned) cvis = re;
+                }
                 cgame.update(lab);
                 col = cvis.colors(cells);
             }

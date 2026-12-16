@@ -36,6 +36,7 @@ public final class ChessVision {
     private int baseCount;              // ตัวอย่างจากตำแหน่งเริ่ม (ไม่ลบทิ้ง)
     public float lastAvgDist;           // ความต่างเฉลี่ยตอนอ่านล่าสุด (ยิ่งน้อยยิ่งมั่นใจ)
     public boolean makruk;
+    private boolean uniform;            // กระดานสีเดียว (หมากรุกไทย): ใช้ตัวอย่างได้ทุกช่อง
     private static final int EXTRA_PER_KIND = 10;
     private int[][] emptyRgb;          // [parity][N]
     private float occThr;
@@ -179,6 +180,21 @@ public final class ChessVision {
         }
         occThr = (maxEmpty + minPiece) / 2f;
         learned = minPiece > maxEmpty;
+        if (!learned) {
+            // ช่องว่างบางช่องมีแสง/ลายทับ: หาเส้นแบ่งที่ผิดน้อยสุด ยอมได้ไม่เกิน 2 ช่อง
+            float[] occ = new float[64];
+            for (int i = 0; i < 64; i++) occ[i] = occScore(cs[i], i);
+            float[] cand = occ.clone();
+            Arrays.sort(cand);
+            int bestErr = 99;
+            for (int j = 0; j < 63; j++) {
+                float t = (cand[j] + cand[j + 1]) / 2f;
+                int err = 0;
+                for (int i = 0; i < 64; i++) if ((occ[i] >= t) != (labels[i] != '.')) err++;
+                if (err < bestErr) { bestErr = err; occThr = t; }
+            }
+            learned = bestErr <= 2;
+        }
         float[] ws = new float[3], bs = new float[3];
         int wn = 0, bn = 0;
         for (int i = 0; i < 64; i++) {
@@ -190,6 +206,7 @@ public final class ChessVision {
         }
         for (int k = 0; k < 3; k++) { whiteCol[k] = ws[k] / Math.max(1, wn); blackCol[k] = bs[k] / Math.max(1, bn); }
         baseCount = samples.size();
+        checkUniform();
     }
 
     private float occScore(Cell c, int i) {
@@ -354,7 +371,77 @@ public final class ChessVision {
             v.samples.add(new Sample(f, label, par));
         }
         v.learned = true;
+        v.checkUniform();
         return v;
+    }
+
+    private void checkUniform() {
+        long d = 0;
+        for (int k = 0; k < N; k++) d += cdist(emptyRgb[0][k], emptyRgb[1][k]);
+        uniform = d / (float) N < 30;
+    }
+
+    /** ระยะที่ใกล้สุดจากช่องนี้ไปยังตัวอย่างชนิด label (ไม่ใช่ label เมื่อ not = true) */
+    private float distTo(Cell c, int i, char label, boolean not) {
+        int par = ((i >> 3) + (i & 7)) & 1;
+        float best = Float.MAX_VALUE;
+        for (Sample s : samples) {
+            if (!uniform && s.par != par) continue;
+            if ((s.label == label) == not) continue;
+            float d = fdist(c.gray, s.f);
+            if (d < best) best = d;
+        }
+        return best;
+    }
+
+    /** อ่านทั้งกระดานแล้วแก้ขุนให้มีฝั่งละ 1 (ขุนอ่านพลาดเป็นหมากอื่นบ่อยสุด) */
+    public char[] classifyFixed(Cell[] cs) {
+        char[] b = classify(cs);
+        for (int side = 0; side < 2; side++) {
+            char K = side == 0 ? 'K' : 'k';
+            int n = 0;
+            for (char ch : b) if (ch == K) n++;
+            if (n == 1) continue;
+            int best = -1;
+            float bestCost = Float.MAX_VALUE;
+            for (int i = 0; i < 64; i++) {
+                if (b[i] == '.' || Character.isUpperCase(b[i]) != (side == 0)) continue;
+                if (n > 1 && b[i] != K) continue;
+                float cost = distTo(cs[i], i, K, false) - (n == 0 ? distTo(cs[i], i, K, true) : 0);
+                if (cost < bestCost) { bestCost = cost; best = i; }
+            }
+            if (best < 0) continue;
+            if (n == 0) b[best] = K;
+            else {
+                for (int i = 0; i < 64; i++) {
+                    if (b[i] != K || i == best) continue;
+                    // ขุนเกิน: ให้เป็นหมากฝั่งเดียวกันที่ใกล้รองลงมา
+                    int par = ((i >> 3) + (i & 7)) & 1;
+                    float bd = Float.MAX_VALUE;
+                    char lab = b[i];
+                    for (Sample s : samples) {
+                        if (!uniform && s.par != par) continue;
+                        if (s.label == K || Character.isUpperCase(s.label) != (side == 0)) continue;
+                        float d = fdist(cs[i].gray, s.f);
+                        if (d < bd) { bd = d; lab = s.label; }
+                    }
+                    b[i] = lab;
+                }
+            }
+        }
+        return b;
+    }
+
+    /** หมากส่วนใหญ่อยู่แถวเริ่มเกมไหม (กันแตะปุ่มกลางเกมแล้วจำผิด) */
+    public static boolean nearStart(Cell[] cs, boolean makruk) {
+        Integer[] ord = new Integer[64];
+        for (int i = 0; i < 64; i++) ord[i] = i;
+        Arrays.sort(ord, (a, b) -> Float.compare(cs[b].edge, cs[a].edge));
+        boolean[] want = new boolean[8];
+        for (int r : startRows(makruk)) want[r] = true;
+        int in = 0;
+        for (int k = 0; k < 32; k++) if (want[ord[k] >> 3]) in++;
+        return in >= 29;
     }
 
     /** อ่านทั้งกระดาน คืนตัวอักษรต่อช่องบนจอ */
@@ -371,7 +458,7 @@ public final class ChessVision {
             float best = Float.MAX_VALUE;
             char lab = '?';
             for (Sample s : samples) {
-                if (s.par != par) continue;
+                if (!uniform && s.par != par) continue;
                 float d = fdist(cs[i].gray, s.f);
                 if (d < best) {
                     best = d;
