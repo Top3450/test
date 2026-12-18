@@ -23,6 +23,7 @@ public final class PokerVision {
         public float x, y, w, h;          // กรอบมุมไพ่ (ตัวเลข + ดอก) พิกัดจอ
         public float score;
         public boolean hand;
+        boolean flip;
         float[] lf;          // ลักษณะตัวเลข (ไว้จำแบบอักษรของเกมนี้เมื่อมั่นใจ)
         float la;
         int lh;
@@ -41,6 +42,7 @@ public final class PokerVision {
 
     private static final class Tmpl {
         int label, holes;
+        boolean flip;      // มุมล่างขวาของไพ่ (ตัวเลขกลับหัว ดอกอยู่บน)
         float[] f;
         float aspect;
     }
@@ -50,7 +52,7 @@ public final class PokerVision {
     private final List<Tmpl> learned = new ArrayList<>();
     public float learnMax = 0f, learnMargin = 0.10f;   // ปิดไว้: ทดสอบแล้วไม่ช่วย
     public boolean learnChanged;
-    public float rankMax = 0.40f, suitMax = 0.45f, totalMax = 0.60f;
+    public float rankMax = 0.40f, suitMax = 0.45f, totalMax = 0.52f;
 
     public boolean ready() {
         return !rankT.isEmpty();
@@ -73,6 +75,21 @@ public final class PokerVision {
                 boolean[] m = suitShape(s, d, n);
                 Tmpl t = tmpl(s, m, n, n);
                 if (t != null) suitT.add(t);
+            }
+        // มุมล่างขวา (กลับหัว): อ่านไพ่ที่เห็นแค่ครึ่งล่างได้
+        float[] flips = {180, 172, 188};
+        for (int f = 0; f < fonts; f++)
+            for (float d : flips)
+                for (int k = 0; k < 13; k++) {
+                    boolean[] m = r.render(RANK_TXT[k], f, d, wh);
+                    Tmpl t = tmpl(k, m, wh[0], wh[1]);
+                    if (t != null) { t.flip = true; rankT.add(t); }
+                }
+        for (int s = 0; s < 4; s++)
+            for (float d : flips) {
+                boolean[] m = suitShape(s, d, 64);
+                Tmpl t = tmpl(s, m, 64, 64);
+                if (t != null) { t.flip = true; suitT.add(t); }
             }
     }
 
@@ -404,7 +421,7 @@ public final class PokerVision {
                 int h = Math.max(a.h(), b.h());
                 if (Math.abs(a.y0 - b.y0) > 0.32f * h || Math.abs(a.y1 - b.y1) > 0.32f * h) continue;
                 int gap = b.x0 - a.x1;
-                if (gap < -1 || gap > 0.4f * h || a.w() > 0.6f * h) continue;
+                if (gap < -1 || gap > 0.4f * h || (a.w() > 0.6f * h && b.w() > 0.6f * h)) continue;
                 Blob m = new Blob();
                 m.cls = a.cls;
                 m.id = a.id;
@@ -430,14 +447,14 @@ public final class PokerVision {
             int rh = r.h();
             Blob best = null;
             float bestD = 1e9f;
-            boolean bestSide = false;
+            boolean bestSide = false, bestFlip = false;
             for (Blob s : blobs) {
                 if (s.cls != r.cls || s.id == r.id || s.id == r.id2) continue;
                 int sh = s.h(), sw = s.w();
                 if (sh < 0.4f * rh || sh > 1.45f * rh || sw < 0.35f * rh || sw > 1.7f * rh) continue;
                 float d;
                 float below = s.y0 - r.y1, right = s.x0 - r.x1;
-                boolean side = false;
+                boolean side = false, flipC = false;
                 // ดอกอยู่ใต้ตัวเลข (หาง Q ยื่นลงมาทับได้นิดหน่อย)
                 if (below >= -0.35f * rh && below <= 0.75f * rh && (s.y0 + s.y1) / 2f > r.y1 - 0.1f * rh
                         && Math.abs(s.cx() - r.cx()) <= 0.6f * Math.max(r.w(), sw)) {
@@ -445,14 +462,20 @@ public final class PokerVision {
                 } else if (right >= -0.1f * rh && right <= 0.6f * rh && s.y0 < r.y1 && s.y1 > r.y0) {
                     d = Math.abs(right) + Math.abs((s.y0 + s.y1) / 2f - (r.y0 + r.y1) / 2f) + rh * 0.3f;
                     side = true;
+                } else if (r.y0 - s.y1 >= -0.35f * rh && r.y0 - s.y1 <= 0.75f * rh && (s.y0 + s.y1) / 2f < r.y0 + 0.1f * rh
+                        && Math.abs(s.cx() - r.cx()) <= 0.6f * Math.max(r.w(), sw)) {
+                    // มุมล่างขวากลับหัว: ดอกอยู่เหนือตัวเลข
+                    d = Math.abs(r.y0 - s.y1) + Math.abs(s.cx() - r.cx()) + rh * 0.1f;
+                    flipC = true;
                 } else continue;
                 if (d < bestD) {
                     bestD = d;
                     best = s;
                     bestSide = side;
+                    bestFlip = flipC;
                 }
             }
-            if (best == null && far) {
+            if (best == null && far && !bestFlip) {
                 // ไม่มีดอกเล็กใต้ตัวเลข: ใช้ดอกใหญ่กลางไพ่ใบเดียวกัน (อยู่ใต้ลงไปไม่ไกล)
                 for (Blob s2 : blobs) {
                     if (s2.cls != r.cls || s2.id == r.id || s2.id == r.id2) continue;
@@ -464,7 +487,7 @@ public final class PokerVision {
                 }
             }
             boolean split = false;
-            if (best == null && r.pa == null && r.h() > 1.45f * r.w()) {
+            if (best == null && r.pa == null && r.h() > 1.45f * r.w() && !bestFlip) {
                 // ตัวเลขกับดอกติดกันเป็นก้อนเดียว (เช่นหาง Q แตะดอก): ตัดที่เอวแคบสุด
                 Blob[] sp = splitTall(r, id, aw);
                 if (sp != null && sp[1].h() >= 0.35f * sp[0].h() && sp[1].h() <= 1.45f * sp[0].h()) {
@@ -483,10 +506,11 @@ public final class PokerVision {
             float[] per = new float[13];
             java.util.Arrays.fill(per, 1e9f);
             for (Tmpl t : rankT) {
+                if (t.flip != bestFlip) continue;
                 float d = dist(rf, ra, rhol, t);
                 if (d < per[t.label]) per[t.label] = d;
             }
-            for (Tmpl t : learned) {
+            if (!bestFlip) for (Tmpl t : learned) {
                 float d = dist(rf, ra, rhol, t) * 0.85f;
                 if (d < per[t.label]) per[t.label] = d;
             }
@@ -495,7 +519,7 @@ public final class PokerVision {
             float rd = per[rank], second = 1e9f;
             for (int k = 0; k < 13; k++) if (k != rank && per[k] < second) second = per[k];
             if (DBG != null) DBG.add(String.format("%s rd=%.2f 2nd=%.2f at %d,%d h=%d", RANK_TXT[rank], rd, second, ax + r.x0, ay + r.y0, r.h()));
-            if (rd > (split ? rankMax - 0.12f : rankMax)) continue;
+            if (rd > (split ? rankMax - 0.12f : bestFlip ? rankMax - 0.05f : rankMax)) continue;
             out.rankOk++;
             boolean[] smk = blobMask(id, aw, best);
             float[] sf = grid(smk, best.w(), 0, 0, best.w(), best.h());
@@ -503,7 +527,7 @@ public final class PokerVision {
             float sa = best.w() / (float) best.h();
             int suit = -1;
             float sd = 1e9f;
-            float top = topWidth(smk, best.w(), best.h());
+            float top = topWidth(smk, best.w(), best.h(), bestFlip);
             if (r.cls == BLACK || r.cls == RED) {
                 // ยอดแหลม (โพดำ/ข้าวหลามตัด) แคบมาก ส่วนดอกจิก/หัวใจด้านบนเป็นก้อนกลมกว้าง
                 suit = r.cls == BLACK ? (top < 0.40f ? 0 : 3) : (top < 0.42f ? 2 : 1);
@@ -512,7 +536,7 @@ public final class PokerVision {
                 boolean ok = r.cls == BLACK ? (t.label == 0 || t.label == 3)
                         : r.cls == RED ? (t.label == 1 || t.label == 2)
                         : r.cls == BLUE ? t.label == 2 : t.label == 3;
-                if (!ok || (suit >= 0 && t.label != suit)) continue;
+                if (!ok || t.flip != bestFlip || (suit >= 0 && t.label != suit)) continue;
                 float d = dist(sf, sa, shol, t);
                 if (d < sd) { sd = d; if (r.cls == BLUE || r.cls == GREEN) suit = t.label; }
             }
@@ -526,7 +550,8 @@ public final class PokerVision {
             c.y = ay + y0;
             c.w = x1 - x0 + 1;
             c.h = y1 - y0 + 1;
-            c.score = rd + sd;
+            c.score = rd + sd + (bestFlip ? 0.05f : 0f);   // เห็นทั้งสองมุม: ใช้มุมบนซ้าย
+            c.flip = bestFlip;
             if (c.score > totalMax) continue;
             c.lf = rf;
             c.la = ra;
@@ -571,7 +596,12 @@ public final class PokerVision {
     }
 
     /** ความกว้างช่วงบน (แถว 8–16% ของความสูง) เทียบความกว้างมากสุด */
-    private static float topWidth(boolean[] m, int w, int h) {
+    private static float topWidth(boolean[] m, int w, int h, boolean fromBottom) {
+        if (fromBottom) {
+            boolean[] f = new boolean[m.length];
+            for (int y = 0; y < h; y++) System.arraycopy(m, (h - 1 - y) * w, f, y * w, w);
+            m = f;
+        }
         int maxW = 0;
         for (int y = 0; y < h; y++) {
             int a = -1, b = -1;
