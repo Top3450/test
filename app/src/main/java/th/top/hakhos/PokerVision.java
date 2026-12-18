@@ -741,6 +741,11 @@ public final class PokerVision {
             for (int k = 0; k < 13; k++) if (k != rank && per[k] < second) second = per[k];
             if (DBG != null) DBG.add(String.format("%s rd=%.2f 2nd=%.2f at %d,%d h=%d", RANK_TXT[rank], rd, second, ax + r.x0, ay + r.y0, r.h()));
             if (rd > (split ? rankMax - 0.12f : bestFlip ? rankMax - 0.05f : rankMax)) continue;
+            // ตัวที่จะเป็นตัวเลข ถ้าหน้าตาเหมือนดอกมากกว่า = ดอกใหญ่กลางไพ่ ไม่ใช่มุมไพ่ (กันอ่านไพ่ที่ไม่มีจริง)
+            float pipD = 1e9f;
+            for (Tmpl t : suitT) if (t.flip == bestFlip) pipD = Math.min(pipD, dist(rf, ra, rhol, t));
+            for (Tmpl t : learnedSuit) if (t.flip == bestFlip) pipD = Math.min(pipD, dist(rf, ra, rhol, t) * 0.8f);
+            if (pipD < rd + 0.03f) continue;
             out.rankOk++;
             boolean[] smk = blobMask(id, aw, best);
             float[] sf = grid(smk, best.w(), 0, 0, best.w(), best.h());
