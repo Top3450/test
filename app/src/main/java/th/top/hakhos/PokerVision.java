@@ -176,6 +176,17 @@ public final class PokerVision {
 
     public static boolean BLUR = true, FAR = true;
     public static List<String> DBG;
+    public static List<Object[]> CAPT;
+
+    /** เพิ่มแบบตัวเลขของเกมที่รู้คำตอบแล้ว (ใช้สร้างชุดแบบอักษรติดแอพ) */
+    public void addLearned(int label, float[] f, float aspect, int holes) {
+        Tmpl t = new Tmpl();
+        t.label = label;
+        t.f = f;
+        t.aspect = aspect;
+        t.holes = holes;
+        learned.add(t);
+    }
 
     private static float dist(float[] a, float aspA, int holes, Tmpl t) {
         float s = 0;
@@ -275,7 +286,7 @@ public final class PokerVision {
         int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b));
         if (mx - mn < 60) return (r * 3 + g * 6 + b) / 10 < 140 ? BLACK : 0;
         if (r > g + 50 && r > b + 50) return RED;
-        if (b > r + 40 && b > g + 15) return BLUE;
+        if (b > r + 40 && b > g + 15 && g < 170) return BLUE;   // ไม่นับสีฟ้าอ่อนของกรอบที่แอพวาดเอง
         if (g > r + 30 && g > b + 15) return GREEN;
         return mn > 190 ? 0 : OTHER;
     }
@@ -283,7 +294,8 @@ public final class PokerVision {
     private static boolean white(int rgb) {
         int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
         int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b));
-        return mn >= 150 && mx - mn <= 60;   // ขาว/ครีม/เทาอ่อน
+        if (mn >= 150 && mx - mn <= 60) return true;   // ขาว/ครีม/เทาอ่อน
+        return r >= 215 && g >= 195 && b >= 110 && b < g && g <= r;   // ไพ่ที่เกมไฮไลต์สีเหลืองอ่อน
     }
 
     private static final class Blob {
@@ -503,6 +515,7 @@ public final class PokerVision {
             float[] rf = grid(rm, r.w(), 0, 0, r.w(), r.h());
             int rhol = holes(rm, r.w(), r.h());
             float ra = r.w() / (float) r.h();
+            if (CAPT != null) CAPT.add(new Object[]{ax + r.x0, ay + r.y0, r.h(), r.w(), rf, ra, rhol, bestFlip, r0.pa != null});
             float[] per = new float[13];
             java.util.Arrays.fill(per, 1e9f);
             for (Tmpl t : rankT) {
@@ -628,15 +641,24 @@ public final class PokerVision {
         int sx = Math.max(1, (x1 - x0) / 12), sy = Math.max(1, (y1 - y0) / 12);
         for (int x = x0; x <= x1; x += sx) {
             n += 2;
-            if (white(P.rgb(x, y0))) w++;
-            if (white(P.rgb(x, y1))) w++;
+            if (bgOk(P.rgb(x, y0))) w++;
+            if (bgOk(P.rgb(x, y1))) w++;
         }
         for (int y = y0; y <= y1; y += sy) {
             n += 2;
-            if (white(P.rgb(x0, y))) w++;
-            if (white(P.rgb(x1, y))) w++;
+            if (bgOk(P.rgb(x0, y))) w++;
+            if (bgOk(P.rgb(x1, y))) w++;
         }
         return w * 2 >= n;
+    }
+
+    /** พื้นรอบตัวอักษร: ขาว หรือเส้นกรอบชมพู/ฟ้า/เหลืองที่แอพวาดทับไว้เอง (จอที่จับมาเห็นด้วย) */
+    private static boolean bgOk(int rgb) {
+        if (white(rgb)) return true;
+        int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
+        if (r > 200 && g < 120 && b > 180) return true;    // ชมพู (ไพ่ในมือ)
+        if (r < 90 && g > 170 && b > 200) return true;     // ฟ้า (ไพ่บนโต๊ะ)
+        return r > 200 && g > 170 && b < 90;               // เหลือง (กรอบหน้าไพ่)
     }
 
     private static boolean[] blobMask(int[] id, int stride, Blob b) {

@@ -378,6 +378,12 @@ public class CaptureService extends Service {
             wh[1] = H;
             return m;
         }, tf.length);
+        // แบบตัวเลขจากเกมไพ่ของ Chief (ดัมมี่): Q กับ 10 ของเกมนี้หน้าตาไม่เหมือนฟอนต์ทั่วไป
+        try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.BufferedInputStream(getAssets().open("cards_default.bin")))) {
+            v.load(in);
+        } catch (Throwable t) {
+            Log.e(TAG, "cards_default", t);
+        }
         return v;
     }
 
