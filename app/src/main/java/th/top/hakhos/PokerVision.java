@@ -362,8 +362,10 @@ public final class PokerVision {
         int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
         int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b));
         if (mn >= 150 && mx - mn <= 60) return true;   // ขาว/ครีม/เทาอ่อน
-        // ไพ่ที่เกมไฮไลต์เป็นสีอ่อน (เหลือง เขียว ชมพู ฟ้า): สว่างมาก ไม่จัด
-        return mx >= 215 && mn >= 130 && mx - mn <= 115;
+        // ไพ่ที่เกมไฮไลต์เป็นสี (เหลือง ทอง เขียว ชมพู ฟ้า): สว่างพอ
+        if (mx >= 215 && mn >= 130 && mx - mn <= 115) return true;
+        int lum = (r * 3 + g * 6 + b) / 10;
+        return lum >= 175 && mx >= 210 && g >= 150;   // ไพ่สเปโตพื้นทอง
     }
 
     private static final class Blob {
@@ -456,6 +458,7 @@ public final class PokerVision {
             out.all.add(c);
         }
         for (Card c : out.all) if (c.sure) learn(c);
+        dropOutliers(out.all);
         split(out, ft + fh / 2f);
         return out;
     }
@@ -784,6 +787,20 @@ public final class PokerVision {
                 m[y * bw + x] = v == b.id || v == b.id2;
             }
         return m;
+    }
+
+    /** มุมไพ่ในแถวเดียวกันขนาดเท่ากัน: ตัวที่ใหญ่ผิดปกติ (เช่นอ่านจากรูปคนบนไพ่หน้า) ตัดทิ้ง */
+    private static void dropOutliers(List<Card> all) {
+        for (int i = all.size() - 1; i >= 0; i--) {
+            Card c = all.get(i);
+            List<Float> hs = new ArrayList<>();
+            for (Card o : all)
+                if (o != c && Math.abs((o.y + o.h / 2) - (c.y + c.h / 2)) < 0.8f * Math.max(o.h, c.h)) hs.add(o.h);
+            if (hs.size() < 2) continue;
+            Collections.sort(hs);
+            float med = hs.get(hs.size() / 2);
+            if (c.h > 1.25f * med) all.remove(i);
+        }
     }
 
     /** แยกไพ่กลาง (แถวเดียวกัน 3–5 ใบ) กับไพ่ในมือ (2 ใบล่างสุดที่อยู่ใกล้กัน) */

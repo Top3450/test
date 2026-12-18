@@ -286,33 +286,30 @@ public final class CardGames {
         return g[g.length / 2];
     }
 
-    /** กองทิ้ง = แถวที่ไพ่วางห่างกันประมาณหนึ่งใบ (ไม่ซ้อน) มากที่สุด ถ้าไม่มี ใช้แถวบนสุด */
+    /** กองทิ้ง = แถวที่ไพ่วางเรียงไม่ซ้อนกัน (ห่างกันเกือบเต็มใบ) และเกมนี้วางกองทิ้งใบใหญ่กว่าชุดบนโต๊ะ */
     public static List<PokerVision.Card> pileRow(List<List<PokerVision.Card>> rows) {
         List<PokerVision.Card> best = null;
+        float bestH = 0;
         for (List<PokerVision.Card> row : rows) {
-            if (row.size() < 2) continue;
-            float[] ws = new float[row.size()];
-            for (int i = 0; i < ws.length; i++) ws[i] = row.get(i).w;
-            java.util.Arrays.sort(ws);
-            // กองทิ้งวางห่างกันเกือบเต็มใบ (ระยะ > 2 เท่าความกว้างมุมไพ่) ส่วนชุดที่ลงจะซ้อนกันแน่น
-            float minG = Float.MAX_VALUE;
-            for (int i = 1; i < row.size(); i++) minG = Math.min(minG, row.get(i).x - row.get(i - 1).x);
-            if (minG < 2.0f * ws[ws.length / 2]) continue;
-            if (best == null || row.size() > best.size()) best = row;
-        }
-        // ต้นเกมกองทิ้งมีใบเดียว (หัว): แถวบนสุดที่มีใบเดียว
-        if (best == null && !rows.isEmpty() && rows.get(0).size() == 1) best = rows.get(0);
-        // เกมนี้วางกองทิ้งใบใหญ่กว่าชุดบนโต๊ะ: ถ้าแถวที่เลือกขนาดพอ ๆ กับแถวอื่น น่าจะเป็นชุดที่อ่านไม่ครบ
-        if (best != null) {
-            float bh = medianH(best);
-            int smaller = 0, similar = 0;
-            for (List<PokerVision.Card> row : rows) {
-                if (row == best) continue;
-                float h = medianH(row);
-                if (h < 0.8f * bh) smaller++;
-                else if (h < 1.2f * bh) similar++;
+            float h = medianH(row);
+            if (row.size() >= 2) {
+                float minG = Float.MAX_VALUE;
+                for (int i = 1; i < row.size(); i++) minG = Math.min(minG, row.get(i).x - row.get(i - 1).x);
+                if (minG < 0.9f * h) continue;   // ซ้อนกัน = ชุดที่ลงแล้ว
+            } else {
+                // ใบเดียว: ต้องใหญ่กว่าแถวอื่นชัดเจน (กองทิ้งใบแรก) ไม่งั้นอาจเป็นชุดที่อ่านได้ใบเดียว
+                int bigger = 0, others = 0;
+                for (List<PokerVision.Card> o : rows) {
+                    if (o == row) continue;
+                    others++;
+                    if (h >= 1.25f * medianH(o)) bigger++;
+                }
+                if (others > 0 && bigger < others) continue;
             }
-            if (similar > 0 && smaller == 0) best = null;
+            if (best == null || h > bestH * 1.1f || (h > bestH * 0.9f && row.size() > best.size())) {
+                best = row;
+                bestH = h;
+            }
         }
         return best;
     }
