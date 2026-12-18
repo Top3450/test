@@ -194,8 +194,8 @@ public class CaptureService extends Service {
             loadEg5();
         });
         bg.postDelayed(tick, 600);
-        if (sp.getInt("mode", 0) == 4) {
-            post(null, "พร้อมแล้ว · เปิดโต๊ะโป๊กเกอร์ได้เลย (กดค้างปุ่มลอย = ลากกรอบหาไพ่)");
+        if (sp.getInt("mode", 0) >= 4) {
+            post(null, "พร้อมแล้ว · เปิดโต๊ะไพ่ได้เลย (กดค้างปุ่มลอย = ลากกรอบหาไพ่)");
         } else if (sp.getInt("mode", 0) == 3) {
             if (loadPool()) post(null, "พร้อมแล้ว · เปิดโต๊ะสนุกเกอร์ได้เลย");
             else autoFind(true, 900);
@@ -414,6 +414,8 @@ public class CaptureService extends Service {
         } finally {
             img.close();
         }
+        boolean pokdeng = sp.getInt("mode", 0) == 5;
+        if (pokdeng) markPokDengHand(r);
         final float[][] boxes = new float[r.all.size()][];
         final String[] labs = new String[r.all.size()];
         for (int i = 0; i < boxes.length; i++) {
@@ -442,6 +444,25 @@ public class CaptureService extends Service {
             return;
         }
         pkShown = sig;
+        if (pokdeng) {
+            if (r.hand.size() < 2) {
+                pkBanner = r.all.isEmpty() ? "ยังไม่เห็นไพ่หงาย" : "ยังไม่เห็นไพ่ของเรา 2–3 ใบ";
+                final String b = pkBanner;
+                ui.post(() -> overlay.setPoker(fr, boxes, labs, b, ar));
+                return;
+            }
+            final int[] ph = new int[r.hand.size()];
+            for (int i = 0; i < ph.length; i++) ph[i] = r.hand.get(i).card();
+            final int dd = sp.getInt("pdDealer", 4);
+            final long g = ++pkGen;
+            exec.submit(() -> {
+                String text = pokDengAdvice(ph, dd);
+                if (g != pkGen) return;
+                pkBanner = text;
+                ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
+            });
+            return;
+        }
         if (r.hand.size() < 2) {
             pkBanner = r.all.isEmpty() ? "ยังไม่เห็นไพ่หงาย" : "เห็นไพ่ " + r.all.size() + " ใบ แต่ยังไม่เห็นไพ่ในมือ 2 ใบ";
             final String b = pkBanner;
@@ -462,6 +483,55 @@ public class CaptureService extends Service {
             pkBanner = text;
             ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
         });
+    }
+
+    /** ป๊อกเด้ง: ไพ่ของเรา = กลุ่ม 2–3 ใบล่างสุดที่อยู่ติดกัน */
+    private static void markPokDengHand(PokerVision.Read r) {
+        r.hand.clear();
+        r.board.clear();
+        for (PokerVision.Card c : r.all) c.hand = false;
+        PokerVision.Card seed = null;
+        for (PokerVision.Card c : r.all) if (seed == null || c.y > seed.y) seed = c;
+        if (seed == null) return;
+        java.util.List<PokerVision.Card> grp = new java.util.ArrayList<>();
+        grp.add(seed);
+        boolean grew = true;
+        while (grew && grp.size() < 3) {
+            grew = false;
+            PokerVision.Card best = null;
+            float bd = Float.MAX_VALUE;
+            for (PokerVision.Card c : r.all) {
+                if (grp.contains(c)) continue;
+                for (PokerVision.Card g : grp) {
+                    float h = Math.max(c.h, g.h), dx = Math.abs(c.x - g.x), dy = Math.abs(c.y - g.y);
+                    if (dy > 1.3f * h || dx > 4.5f * h) continue;
+                    float d = dx + 2 * dy;
+                    if (d < bd) { bd = d; best = c; }
+                }
+            }
+            if (best != null) { grp.add(best); grew = true; }
+        }
+        if (grp.size() < 2) return;
+        java.util.Collections.sort(grp, (p, q) -> Float.compare(p.x, q.x));
+        for (PokerVision.Card c : grp) c.hand = true;
+        r.hand.addAll(grp);
+    }
+
+    private static String pokDengAdvice(int[] h, int dealerDraw) {
+        StringBuilder sb = new StringBuilder("ไพ่");
+        for (int c : h) sb.append(' ').append(PokerEval.name(c));
+        sb.append(" = ").append(PokDeng.describe(h, h.length));
+        if (h.length == 3) return sb.append(" · ครบ 3 ใบแล้ว").toString();
+        PokDeng.Ev e = PokDeng.ev(h, dealerDraw);
+        if (Double.isNaN(e.draw)) {
+            return sb.append(" · ป๊อก! ไม่ต้องจั่ว · ชนะ ").append(Math.round(e.winStay * 100)).append("%").toString();
+        }
+        sb.append(" · อยู่: ชนะ ").append(Math.round(e.winStay * 100)).append("% แพ้ ").append(Math.round(e.loseStay * 100))
+                .append("% (").append(String.format(java.util.Locale.US, "%+.2f", e.stay)).append(" เท่า)");
+        sb.append(" · จั่ว: ชนะ ").append(Math.round(e.winDraw * 100)).append("% แพ้ ").append(Math.round(e.loseDraw * 100))
+                .append("% (").append(String.format(java.util.Locale.US, "%+.2f", e.draw)).append(" เท่า)");
+        sb.append(" → ").append(e.draw > e.stay ? "จั่ว" : "ไม่จั่ว");
+        return sb.toString();
     }
 
     private static String pokerAdvice(int[] hand, int[] board, int opp, double e) {
@@ -789,7 +859,7 @@ public class CaptureService extends Service {
 
     /** ซ่อนทุกอย่างที่วาดทับ รอภาพสะอาด แล้วหากรอบกระดานเอง */
     private void autoFind(boolean manualOnFail, long delay) {
-        if (sp.getInt("mode", 0) == 4) {
+        if (sp.getInt("mode", 0) >= 4) {
             // โป๊กเกอร์: แตะ ⌖ = กลับไปหาไพ่ทั้งจอ
             sp.edit().remove(orient + "pk_w").apply();
             pkShown = "";
@@ -950,7 +1020,7 @@ public class CaptureService extends Service {
             wm.updateViewLayout(overlay, lp(false));
         } catch (Throwable ignored) {
         }
-        if (sp.getInt("mode", 0) == 4) {
+        if (sp.getInt("mode", 0) >= 4) {
             pkShown = "";
         } else if (sp.getInt("mode", 0) == 3) {
             if (loadPool()) savePool(pl, pt, pw, ph);
@@ -986,7 +1056,7 @@ public class CaptureService extends Service {
         gen++;
         engine.cancel = true;
         overlay.show(null, null);
-        if (sp.getInt("mode", 0) == 4) {
+        if (sp.getInt("mode", 0) >= 4) {
             float fw = sp.getFloat(orient + "pk_w", 0), fh = sp.getFloat(orient + "pk_h", 0);
             float w0 = fw > 0 ? fw : sw * 0.7f, h0 = fw > 0 ? fh : sh * 0.7f;
             float l0 = fw > 0 ? sp.getFloat(orient + "pk_l", 0) : (sw - w0) / 2f, t0 = fw > 0 ? sp.getFloat(orient + "pk_t", 0) : (sh - h0) / 2f;
@@ -1054,12 +1124,12 @@ public class CaptureService extends Service {
                 Log.e(TAG, "tick", t);
             }
             int md = sp.getInt("mode", 0);
-            if (running) bg.postDelayed(this, md == 3 ? 90 : md == 0 ? 100 : md == 4 ? 300 : 250);   // สนุกเกอร์/หมากฮอส: อ่านถี่ แบบเรียลไทม์
+            if (running) bg.postDelayed(this, md == 3 ? 90 : md == 0 ? 100 : md >= 4 ? 300 : 250);   // สนุกเกอร์/หมากฮอส: อ่านถี่ แบบเรียลไทม์
         }
     };
 
     private void doTick() {
-        if (sp.getInt("mode", 0) == 4) {
+        if (sp.getInt("mode", 0) >= 4) {
             if (inPool) {
                 inPool = false;
                 ui.post(() -> overlay.clearPool());
