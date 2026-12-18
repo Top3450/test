@@ -475,6 +475,55 @@ public final class CardGames {
      * เป้าหมาย: แต้มลง+ฝากมากสุด, ไพ่ค้างมือแต้มน้อยสุด, น็อคให้เร็ว, ไม่ทิ้งให้โดนปรับ
      */
     public static String dummyAdvice(int[] hand, int[] pile, List<int[]> table, boolean headInPile) {
+        return dummyAdvice(hand, pile, table, headInPile, null, 2);
+    }
+
+    /** จำนวนใบที่ยังไม่เห็นที่ทำให้ a กับ b เป็นชุดได้ (0 = ใบที่ต้องการออกไปหมดแล้ว รอไปก็ไม่มีประโยชน์) */
+    private static int live(int a, int b, boolean[] gone) {
+        if ((a >> 2) == (b >> 2)) {
+            int n = 0;
+            for (int s = 0; s < 4; s++) {
+                int c = (a >> 2) * 4 + s;
+                if (c != a && c != b && !gone[c]) n++;
+            }
+            return n;
+        }
+        if ((a & 3) != (b & 3)) return 0;
+        int qa = seq(a), qb = seq(b);
+        int lo = Math.min(qa, qb), hi = Math.max(qa, qb), n = 0;
+        int[] need = hi - lo == 1 ? new int[]{lo - 1, hi + 1} : hi - lo == 2 ? new int[]{lo + 1} : new int[0];
+        for (int q : need) {
+            if (q < 0 || q > 13) continue;
+            int r = q == 0 || q == 13 ? 12 : q - 1, c = r * 4 + (a & 3);
+            if (!gone[c]) n++;
+        }
+        return n;
+    }
+
+    /** แต้มสุดท้ายของไพ่ชุดนี้ถ้าจบตอนนี้: ลงได้ + ฝากได้ − ค้างมือ */
+    private static int future(int[] cards, List<int[]> ms) {
+        int[] r = bestMelds(cards, -1);
+        int v = r[0];
+        for (int k = 0; k < cards.length; k++) {
+            if ((r[1] & (1 << k)) != 0) continue;
+            boolean lay = false;
+            for (int[] m : ms) if (canLay(cards[k], m)) { lay = true; break; }
+            v += lay ? dummyValue(cards[k]) : -dummyValue(cards[k]);
+        }
+        return v;
+    }
+
+    /** คู่แข่งมีไพ่ 2 ใบที่เอาใบ c ไปลงเป็นชุดได้ไหม (= เก็บใบที่เราทิ้งได้) */
+    private static boolean oppUses(int c, int[] opp, int n) {
+        for (int i = 0; i < n; i++)
+            for (int j = i + 1; j < n; j++) {
+                int[] t = {c, opp[i], opp[j]};
+                if (!melds(t).isEmpty()) return true;
+            }
+        return false;
+    }
+
+    public static String dummyAdvice(int[] hand, int[] pile, List<int[]> table, boolean headInPile, DummyMemory mem, int players) {
         StringBuilder sb = new StringBuilder();
         int handPts = 0;
         for (int c : hand) handPts += dummyValue(c);
@@ -560,22 +609,79 @@ public final class CardGames {
         }
         if (rest.isEmpty()) return sb.append(" · ลงหมดแล้ว ต้องเหลือ 1 ใบไว้ทิ้งน็อค").toString();
         int top = pile.length > 0 ? pile[pile.length - 1] : -1;
-        int bestD = -1;
-        double bestS = Double.MAX_VALUE;
-        String why = "";
-        for (int c : rest) {
-            double s = -0.4 * dummyValue(c);   // ใบแต้มสูงค้างมือ = ติดลบมาก ทิ้งก่อน
+        // ไพ่ที่รู้แล้วว่าไม่อยู่ในกองจั่ว/มือบอท: เห็นบนโต๊ะ กองทิ้ง หรืออยู่ในมือเรา
+        boolean[] gone = new boolean[52];
+        if (mem != null) for (int c = 0; c < 52; c++) gone[c] = mem.seen[c];
+        for (int c : pile) gone[c] = true;
+        for (int[] m : table) for (int c : m) gone[c] = true;
+        for (int c : after) gone[c] = true;
+        boolean late = mem != null && mem.deck >= 0 && mem.deck <= 6;   // กองจั่วใกล้หมด: รีบทิ้งใบแต้มสูง
+        double[] heur = new double[rest.size()];
+        String[] whyAll = new String[rest.size()];
+        for (int i = 0; i < rest.size(); i++) {
+            int c = rest.get(i);
+            double sc = -(late ? 0.9 : 0.4) * dummyValue(c);
             String w = "";
-            if (c == SPETO_2C || c == SPETO_QS) { s += 300; w = "สเปโต"; }
-            if (head >= 0 && neighbour(c, head)) { s += 120; w = "ปี้หัว"; }
-            if (completesPile(c, pile)) { s += 120; w = "เต็ม"; }
-            for (int[] m : ms) if (canLay(c, m)) { s += 60; w = "ต่อชุดบนโต๊ะได้"; break; }
-            if (top >= 0 && neighbour(c, top)) s += 30;
-            for (int o : rest) if (o != c && neighbour(c, o)) s += 35;   // เก็บไว้รอเข้าชุด
-            if (s < bestS) { bestS = s; bestD = c; why = w; }
+            if (c == SPETO_2C || c == SPETO_QS) { sc += 300; w = "สเปโต"; }
+            if (head >= 0 && neighbour(c, head)) { sc += 120; w = "ปี้หัว"; }
+            if (completesPile(c, pile)) { sc += 120; w = "เต็ม"; }
+            for (int[] m : ms) if (canLay(c, m)) { sc += 25; if (w.isEmpty()) w = "ต่อชุดบนโต๊ะได้"; break; }
+            if (top >= 0 && neighbour(c, top)) sc += 20;
+            if (mem != null) {
+                for (int x = 0; x < 52; x++) {
+                    if (!mem.oppPicked[x]) continue;
+                    if ((x >> 2) == (c >> 2) || ((x & 3) == (c & 3) && Math.abs(seq(x) - seq(c)) <= 2)) { sc += 50; w = "บอทเก็บใบแบบนี้อยู่"; break; }
+                }
+                for (int x = 0; x < 52; x++) if (mem.oppDiscard[x] && (x >> 2) == (c >> 2)) { sc -= 10; break; }   // บอทเพิ่งทิ้งเลขนี้ = ไม่ต้องการ
+            }
+            // เก็บไว้รอเข้าชุดเฉพาะเมื่อใบที่ต้องการยังมีเหลือ
+            for (int o : rest) if (o != c && neighbour(c, o)) { int lv = live(c, o, gone); if (lv > 0) sc += lv >= 2 ? 45 : 30; }
+            heur[i] = sc;
+            whyAll[i] = w;
+        }
+        // จำลองล่วงหน้า: สุ่มไพ่ที่ยังไม่เห็น ให้เราจั่วต่อ และให้บอทถือไพ่ แล้วดูว่าทิ้งใบไหนได้แต้มเฉลี่ยมากสุด
+        Integer[] order = new Integer[rest.size()];
+        for (int i = 0; i < order.length; i++) order[i] = i;
+        java.util.Arrays.sort(order, (x, y) -> Double.compare(heur[x], heur[y]));
+        int[] pool = new int[52];
+        int np = 0;
+        for (int c = 0; c < 52; c++) if (!gone[c]) pool[np++] = c;
+        int draws = mem != null && mem.deck >= 0 ? Math.min(2, mem.deck / Math.max(1, players)) : 2;
+        int oppN = Math.min(Math.max(3, hand.length), 11);
+        int cands = Math.min(4, order.length), samples = rest.size() > 9 ? 60 : 100;
+        java.util.Random rnd = new java.util.Random(12345);
+        int bestD = rest.get(order[0]);
+        String why = whyAll[order[0]];
+        double bestS = Double.MAX_VALUE;
+        for (int oi = 0; oi < cands; oi++) {
+            int idx = order[oi], c = rest.get(idx);
+            double ev = 0, feed = 0;
+            if (np >= draws + oppN + 2 && heur[idx] < 150) {
+                int[] keep = new int[rest.size() - 1 + draws];
+                for (int sIt = 0; sIt < samples; sIt++) {
+                    for (int i = 0; i < draws + oppN; i++) {
+                        int j = i + rnd.nextInt(np - i);
+                        int t = pool[i];
+                        pool[i] = pool[j];
+                        pool[j] = t;
+                    }
+                    int k = 0;
+                    for (int o : rest) if (o != c) keep[k++] = o;
+                    for (int d = 0; d < draws; d++) keep[k++] = pool[d];
+                    ev += future(keep, ms);
+                    int[] opp = java.util.Arrays.copyOfRange(pool, draws, draws + oppN);
+                    if (oppUses(c, opp, oppN)) feed++;
+                }
+                ev /= samples;
+                feed /= samples;
+            }
+            // คะแนน = เสี่ยง/เสียของ − แต้มที่คาดว่าจะได้ + โอกาสที่บอทเก็บใบนี้ไปใช้
+            double sc = heur[idx] * 0.5 - ev + feed * (dummyValue(c) + 30);
+            if (sc < bestS) { bestS = sc; bestD = c; why = whyAll[idx]; }
         }
         sb.append(" · ④ ทิ้ง ").append(n(bestD));
         if (!why.isEmpty()) sb.append(" (ระวัง: ").append(why).append(")");
+        if (mem != null && mem.deck >= 0) sb.append(" · กองจั่วเหลือ ").append(mem.deck).append(late ? " รีบทิ้งใบแต้มสูง" : "");
         int restPts = 0;
         for (int c : rest) if (c != bestD) restPts += dummyValue(c);
         sb.append(" · ค้างมือ ").append(restPts);

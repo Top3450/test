@@ -51,7 +51,7 @@ public final class PokerVision {
         float aspect;
     }
 
-    private final List<Tmpl> rankT = new ArrayList<>(), suitT = new ArrayList<>();
+    private final List<Tmpl> rankT = new ArrayList<>(), suitT = new ArrayList<>(), digitT = new ArrayList<>();
     /** ตัวเลขที่จำจากเกมนี้เอง (อ่านมั่นใจมาก) ใช้คู่กับแม่แบบ ทำให้อ่านเกมนี้แม่นขึ้นเรื่อย ๆ */
     private final List<Tmpl> learned = new ArrayList<>();
     /** รูปดอกของเกมนี้ที่รู้คำตอบแล้ว */
@@ -81,6 +81,13 @@ public final class PokerVision {
                 boolean[] m = suitShape(s, d, n);
                 Tmpl t = tmpl(s, m, n, n);
                 if (t != null) suitT.add(t);
+            }
+        // ตัวเลขบนกองจั่ว (ไพ่ที่เหลือ)
+        for (int f = 0; f < fonts; f++)
+            for (int k = 0; k <= 9; k++) {
+                boolean[] m = r.render(String.valueOf(k), f, 0, wh);
+                Tmpl t = tmpl(k, m, wh[0], wh[1]);
+                if (t != null) digitT.add(t);
             }
         // มุมล่างขวา (กลับหัว): อ่านไพ่ที่เห็นแค่ครึ่งล่างได้
         float[] flips = {180, 172, 188};
@@ -343,6 +350,106 @@ public final class PokerVision {
         t.f = new float[GW * GH];
         for (int j = 0; j < t.f.length; j++) t.f[j] = (in.readByte() + 128) / 255f;
         return t;
+    }
+
+    /**
+     * จำนวนไพ่ที่เหลือในกองจั่ว: หาไพ่หลังสีแดง (ขนาดเท่าไพ่) แล้วอ่านตัวเลขสีขาวบนนั้น ไม่เจอ = -1
+     */
+    public int readDeck(BoardReader.Pixels P, int fl, int ft, int fw, int fh) {
+        if (digitT.isEmpty() || fw < 40 || fh < 40) return -1;
+        final int st = 3;
+        int gw = fw / st, gh = fh / st;
+        boolean[] red = new boolean[gw * gh];
+        for (int gy = 0; gy < gh; gy++)
+            for (int gx = 0; gx < gw; gx++) {
+                int c = P.rgb(fl + gx * st + 1, ft + gy * st + 1), r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+                red[gy * gw + gx] = r >= 160 && g <= 110 && b <= 110 && r - g >= 80;
+            }
+        int[] lab = new int[gw * gh], stack = new int[gw * gh];
+        int nl = 0, bestArea = 0;
+        int[] best = null;
+        for (int i = 0; i < red.length; i++) {
+            if (!red[i] || lab[i] != 0) continue;
+            nl++;
+            int sp = 0, cnt = 0, x0 = gw, y0 = gh, x1 = 0, y1 = 0;
+            stack[sp++] = i;
+            lab[i] = nl;
+            while (sp > 0) {
+                int c = stack[--sp];
+                cnt++;
+                int cx = c % gw, cy = c / gw;
+                if (cx < x0) x0 = cx;
+                if (cx > x1) x1 = cx;
+                if (cy < y0) y0 = cy;
+                if (cy > y1) y1 = cy;
+                if (cx > 0 && red[c - 1] && lab[c - 1] == 0) { lab[c - 1] = nl; stack[sp++] = c - 1; }
+                if (cx < gw - 1 && red[c + 1] && lab[c + 1] == 0) { lab[c + 1] = nl; stack[sp++] = c + 1; }
+                if (cy > 0 && red[c - gw] && lab[c - gw] == 0) { lab[c - gw] = nl; stack[sp++] = c - gw; }
+                if (cy < gh - 1 && red[c + gw] && lab[c + gw] == 0) { lab[c + gw] = nl; stack[sp++] = c + gw; }
+            }
+            int bw = (x1 - x0 + 1) * st, bh = (y1 - y0 + 1) * st;
+            float asp = bw / (float) bh;
+            if (bh < 45 || asp < 0.5f || asp > 0.9f || cnt * 9 < bw * bh * 0.4f) continue;
+            if (cnt > bestArea) { bestArea = cnt; best = new int[]{fl + x0 * st, ft + y0 * st, bw, bh}; }
+        }
+        if (best == null) return -1;
+        // ตัวเลขสีขาวในไพ่หลัง
+        int ax = best[0], ay = best[1], aw = best[2], ah = best[3];
+        boolean[] wm = new boolean[aw * ah];
+        for (int y = 0; y < ah; y++)
+            for (int x = 0; x < aw; x++) {
+                int c = P.rgb(ax + x, ay + y);
+                wm[y * aw + x] = Math.min((c >> 16) & 255, Math.min((c >> 8) & 255, c & 255)) >= 200;
+            }
+        int[] id = new int[aw * ah];
+        List<int[]> blobs = new ArrayList<>();   // x0,y0,x1,y1,id
+        int nid = 0;
+        int[] st2 = new int[aw * ah];
+        for (int i = 0; i < wm.length; i++) {
+            if (!wm[i] || id[i] != 0) continue;
+            nid++;
+            int sp = 0, x0 = aw, y0 = ah, x1 = 0, y1 = 0, cnt = 0;
+            st2[sp++] = i;
+            id[i] = nid;
+            while (sp > 0) {
+                int c = st2[--sp];
+                cnt++;
+                int cx = c % aw, cy = c / aw;
+                if (cx < x0) x0 = cx;
+                if (cx > x1) x1 = cx;
+                if (cy < y0) y0 = cy;
+                if (cy > y1) y1 = cy;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int nx = cx + dx, ny = cy + dy;
+                        if (nx < 0 || ny < 0 || nx >= aw || ny >= ah) continue;
+                        int j = ny * aw + nx;
+                        if (wm[j] && id[j] == 0) { id[j] = nid; st2[sp++] = j; }
+                    }
+            }
+            int bh = y1 - y0 + 1;
+            if (bh >= ah * 0.18f && bh <= ah * 0.7f && cnt >= 15) blobs.add(new int[]{x0, y0, x1, y1, nid});
+        }
+        if (blobs.isEmpty() || blobs.size() > 2) return -1;
+        Collections.sort(blobs, (p, q) -> p[0] - q[0]);
+        int val = 0;
+        for (int[] b : blobs) {
+            int bw = b[2] - b[0] + 1, bh = b[3] - b[1] + 1;
+            boolean[] m = new boolean[bw * bh];
+            for (int y = 0; y < bh; y++)
+                for (int x = 0; x < bw; x++) m[y * bw + x] = id[(b[1] + y) * aw + b[0] + x] == b[4];
+            float[] f = grid(m, bw, 0, 0, bw, bh);
+            int hl = holes(m, bw, bh);
+            float asp = bw / (float) bh, bd = 1e9f;
+            int dg = -1;
+            for (Tmpl t : digitT) {
+                float d = dist(f, asp, hl, t);
+                if (d < bd) { bd = d; dg = t.label; }
+            }
+            if (bd > 0.45f) return -1;
+            val = val * 10 + dg;
+        }
+        return val;
     }
 
     /* ---------------- อ่านจอ ---------------- */

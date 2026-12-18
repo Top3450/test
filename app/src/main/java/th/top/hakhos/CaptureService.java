@@ -342,6 +342,7 @@ public class CaptureService extends Service {
 
     /* ---------------- โป๊กเกอร์ (เท็กซัสโฮลเด็ม) ---------------- */
     private boolean inPoker;
+    private final DummyMemory dummyMem = new DummyMemory();
     private PokerVision pv;
     private String pkPrev = "", pkShown = "", pkBanner;
     private int pkMsg;
@@ -394,6 +395,7 @@ public class CaptureService extends Service {
         if (img == null) return;
         PokerVision.Read r;
         float[] frame = null;
+        int deckNow = -1;
         try {
             Image.Plane plane = img.getPlanes()[0];
             final ByteBuffer buf = plane.getBuffer();
@@ -417,6 +419,7 @@ public class CaptureService extends Service {
                 frame = new float[]{L, T, FW, FH};
             }
             r = pv.read(P, L, T, FW, FH);
+            if (sp.getInt("mode", 0) == 7) deckNow = pv.readDeck(P, L, T, FW, FH);
         } finally {
             img.close();
         }
@@ -435,7 +438,9 @@ public class CaptureService extends Service {
         for (PokerVision.Card c : r.hand) sg.append(c.card()).append(',');
         sg.append('|');
         for (PokerVision.Card c : r.board) sg.append(c.card()).append(',');
+        sg.append('|').append(deckNow);
         final String sig = sg.toString();
+        final int deck = deckNow;
         final float[] fr = frame;
         final java.util.List<int[]> ar = r.areas;
         boolean stable = sig.equals(pkPrev);   // ต้องเห็นเหมือนเดิม 2 ภาพติดกัน (กันภาพตอนแจกไพ่/แอนิเมชัน)
@@ -472,9 +477,10 @@ public class CaptureService extends Service {
             final int opp = Math.max(1, sp.getInt("pkOpp", 1));
             final long g = ++pkGen;
             exec.submit(() -> {
+                if (gmode == 7) dummyMem.update(mh, pile, table, deck);   // จำเกมทั้งเกม
                 String text = gmode == 6
                         ? CardGames.kangAdvice(mh, pile.length > 0 ? pile[pile.length - 1] : -1, seenAll, opp, new java.util.Random())
-                        : CardGames.dummyAdvice(mh, pile, table, true);
+                        : CardGames.dummyAdvice(mh, pile, table, true, dummyMem, opp + 1);
                 if (g != pkGen) return;
                 pkBanner = text;
                 ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
