@@ -521,10 +521,24 @@ public class CaptureService extends Service {
             for (int i = 0; i < seenAll.length; i++) seenAll[i] = r.board.get(i).card();
             final int opp = Math.max(1, sp.getInt("pkOpp", 1));
             final long g = ++pkGen;
+            // ระหว่างคิด ห้ามโชว์คำแนะนำเก่า (เป็นของสถานการณ์ก่อนหน้า)
+            pkBanner = "⏳ กำลังคิด…";
+            ui.post(() -> overlay.setPoker(fr, boxes, labs, "⏳ กำลังคิด…", ar));
             exec.submit(() -> {
                 if (gmode == 7) {
-                    dummyMem.botCards = botsSeen;
-                    dummyMem.darkSuit = sp.getBoolean("dmDark", true);
+                    // เชื่อเลขไพ่บอทเฉพาะเมื่อสมเหตุสมผล: 1–14 ใบ และรวมกันตรงกับที่นับจากกองจั่ว (คลาดได้ 3)
+                    int[] bs = botsSeen;
+                    if (bs != null) {
+                        int sum = 0;
+                        for (int v : bs) { sum += v; if (v < 1 || v > 14) bs = null; }
+                        if (bs != null && deck >= 0) {
+                            int known = 52 - deck - pile.length - mh.length;
+                            for (int[] m : table) known -= m.length;
+                            if (Math.abs(known - sum) > 3) bs = null;
+                        }
+                    }
+                    dummyMem.botCards = bs;
+                    dummyMem.darkSuit = sp.getBoolean("dmDark", false);
                     if (headSeen >= 0) {   // ป้าย 50 สีฟ้า: อยู่ในกองทิ้ง = หัวยังอยู่ อยู่ที่อื่น = มีคนเก็บไปแล้ว
                         boolean inPile = false;
                         for (int c : pile) if (c == headSeen) inPile = true;
@@ -536,7 +550,7 @@ public class CaptureService extends Service {
                 }
                 String text = gmode == 6
                         ? CardGames.kangAdvice(mh, pile.length > 0 ? pile[pile.length - 1] : -1, seenAll, opp, new java.util.Random())
-                        : CardGames.dummyAdvice(mh, pile, table, true, dummyMem, botsSeen != null ? botsSeen.length + 1 : opp + 1, phase);
+                        : CardGames.dummyAdvice(mh, pile, table, true, dummyMem, dummyMem.botCards != null ? dummyMem.botCards.length + 1 : opp + 1, phase);
                 if (g != pkGen) return;
                 pkBanner = text;
                 ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));

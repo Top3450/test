@@ -29,7 +29,7 @@ public final class DummyMemory {
     /** จำนวนไพ่ในมือบอทแต่ละตัว (อ่านจากไพ่หลังเล็กข้างจอ) null = มองไม่เห็น */
     public int[] botCards;
     /** กติกา น็อคมืด / น็อคสี (คูณ 2) */
-    public boolean darkSuit = true;
+    public boolean darkSuit;
 
     /** โอกาสที่บอทจะเก็บใบเลขนี้ถ้าเก็บได้ (เริ่มที่ 0.8 แล้วปรับตามที่เห็นจริง) */
     public double pickProb(int card) {

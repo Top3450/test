@@ -204,7 +204,7 @@ public final class CardGames {
     /** น้ำหนักการตัดสินใจดัมมี่ (เทรนจากการเล่นจำลอง) */
     public static final double[] DW = {0.667, 50, 50, 0.4, 0.9, 300, 120, 120, 25, 20, 50, 10, 30, 45, 0.5, -10};   // เทรน 1000 เกม: เก็บจากกองง่ายขึ้นเล็กน้อย
     public static final ThreadLocal<double[]> DWT = ThreadLocal.withInitial(DW::clone);
-    public static boolean NO_ROLLOUT, PICK_ROLLOUT = true, NO_INFER, NO_CRN;
+    public static boolean NO_ROLLOUT, PICK_ROLLOUT = true, NO_INFER = true, NO_CRN, HOLD_DARK;
     public static int MAX_CANDS = 4;
 
     public static int lastPick() { return TLS.get()[1]; }
@@ -542,7 +542,7 @@ public final class CardGames {
     private static final long CRN_SEED = 0x5eed_0000L;
 
     /** โอกาสชนะตานี้มีค่าเท่ากับกี่แต้ม (ยิ่งนำยิ่งเล่นเซฟ ยิ่งตามยิ่งเล่นเสี่ยง) */
-    public static double WIN_K = 30;
+    public static double WIN_K = 0;
 
     /**
      * ค่าคาดหวังของการกระทำตานี้: cards = ไพ่หลังเก็บ (res = ชุดที่ลงได้) หรือ null = จั่ว (สุ่มใบที่จั่วได้)
@@ -891,7 +891,7 @@ public final class CardGames {
         // ลุ้นน็อคมืด: ยังไม่เคยลงเลย และตานี้ไม่ได้เก็บกอง ลองไม่ลงแล้วเก็บไว้ลงทีเดียวตอนน็อค (×2)
         String holdTxt = null;
         int holdD = -1;
-        if (phase == 0 && samples > 0 && bestI < 0 && laidNow && !myLaid0 && bc.darkSuit && rest.size() >= 2 && np >= need && after.length >= 3) {
+        if (HOLD_DARK && phase == 0 && samples > 0 && bestI < 0 && laidNow && !myLaid0 && bc.darkSuit && rest.size() >= 2 && np >= need && after.length >= 3) {
             List<Integer> hh = new ArrayList<>();
             for (int c : after) hh.add(c);
             int d = DummySim.discard(hh);
@@ -953,11 +953,6 @@ public final class CardGames {
                 shown++;
             }
             if (shown > 0) sb.append(" · ใบอื่น: ").append(alt);
-        }
-        if (mem != null) {
-            int lead = (int) Math.round(bc.myPts0 - bc.botPts0);
-            if (holdD >= 0) lead -= meldPts + layPts;
-            sb.append(" · แต้มที่ลงแล้ว ").append(lead >= 0 ? "นำ " : "ตาม ").append(Math.abs(lead));
         }
         if (mem != null && mem.deck >= 0) sb.append(" · กองจั่วเหลือ ").append(mem.deck).append(late ? " รีบทิ้งใบแต้มสูง" : "");
         int restPts = 0;
