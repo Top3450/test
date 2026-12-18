@@ -73,7 +73,10 @@ public class OverlayView extends View {
     private float[] pkFrame;          // กรอบค้นหา (null = ทั้งจอ)
     private final Paint pkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    public void setPoker(float[] frame, float[][] boxes, String[] labels, String text) {
+    private java.util.List<int[]> pkAreas;
+
+    public void setPoker(float[] frame, float[][] boxes, String[] labels, String text, java.util.List<int[]> areas) {
+        pkAreas = areas;
         pokerMode = true;
         poolMode = false;
         pkFrame = frame;
@@ -93,6 +96,13 @@ public class OverlayView extends View {
 
     private void drawPoker(Canvas cv) {
         if (pkFrame != null) cv.drawRect(pkFrame[0], pkFrame[1], pkFrame[0] + pkFrame[2], pkFrame[1] + pkFrame[3], outline);
+        if (pkAreas != null) {
+            // พื้นขาวที่แอพคิดว่าเป็นหน้าไพ่: เส้นเหลืองบาง ไว้ดูว่าแอพเห็นไพ่ไหม
+            pkPaint.setStyle(Paint.Style.STROKE);
+            pkPaint.setStrokeWidth(1.2f * dp);
+            pkPaint.setColor(0xCCFFD21F);
+            for (int[] a : pkAreas) cv.drawRect(a[0], a[1], a[0] + a[2], a[1] + a[3], pkPaint);
+        }
         if (pkBox == null) return;
         pkPaint.setStyle(Paint.Style.STROKE);
         pkPaint.setStrokeWidth(2.5f * dp);

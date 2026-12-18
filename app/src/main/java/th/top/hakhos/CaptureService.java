@@ -427,13 +427,16 @@ public class CaptureService extends Service {
         for (PokerVision.Card c : r.board) sg.append(c.card()).append(',');
         final String sig = sg.toString();
         final float[] fr = frame;
+        final java.util.List<int[]> ar = r.areas;
         boolean stable = sig.equals(pkPrev);   // ต้องเห็นเหมือนเดิม 2 ภาพติดกัน (กันภาพตอนแจกไพ่/แอนิเมชัน)
         pkPrev = sig;
         if (!stable || sig.equals(pkShown)) {
             final String b = pkBanner;
-            ui.post(() -> overlay.setPoker(fr, boxes, labs, b));
-            if (r.all.isEmpty() && ++pkMsg % 10 == 1) {
-                pkBanner = "ยังไม่เห็นไพ่หงาย (เห็นพื้นขาว " + r.whiteAreas + " จุด)";
+            ui.post(() -> overlay.setPoker(fr, boxes, labs, b, ar));
+            if (r.all.isEmpty() && ++pkMsg % 4 == 1) {
+                // บอกว่าติดขั้นไหน: พื้นขาว (หน้าไพ่) → ตัวอักษร → คู่ตัวเลข+ดอก → อ่านตัวเลขได้
+                pkBanner = "ยังอ่านไพ่ไม่ได้ · หน้าไพ่ " + r.whiteAreas + " · ตัวอักษร " + r.blobs
+                        + " · คู่เลข+ดอก " + r.pairs + " · อ่านเลขได้ " + r.rankOk;
                 pkShown = "";
             }
             return;
@@ -442,7 +445,7 @@ public class CaptureService extends Service {
         if (r.hand.size() < 2) {
             pkBanner = r.all.isEmpty() ? "ยังไม่เห็นไพ่หงาย" : "เห็นไพ่ " + r.all.size() + " ใบ แต่ยังไม่เห็นไพ่ในมือ 2 ใบ";
             final String b = pkBanner;
-            ui.post(() -> overlay.setPoker(fr, boxes, labs, b));
+            ui.post(() -> overlay.setPoker(fr, boxes, labs, b, ar));
             return;
         }
         final int[] hand = {r.hand.get(0).card(), r.hand.get(1).card()};
@@ -451,13 +454,13 @@ public class CaptureService extends Service {
         final int opp = Math.max(1, sp.getInt("pkOpp", 1));
         final long g = ++pkGen;
         pkBanner = "กำลังคิด…";
-        ui.post(() -> overlay.setPoker(fr, boxes, labs, "กำลังคิด…"));
+        ui.post(() -> overlay.setPoker(fr, boxes, labs, "กำลังคิด…", ar));
         exec.submit(() -> {
             double e = PokerEval.equity(hand, board, opp, 40000, new java.util.Random());
             if (g != pkGen) return;
             String text = pokerAdvice(hand, board, opp, e);
             pkBanner = text;
-            ui.post(() -> overlay.setPoker(fr, boxes, labs, text));
+            ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
         });
     }
 

@@ -35,7 +35,8 @@ public final class PokerVision {
 
     public static final class Read {
         public final List<Card> hand = new ArrayList<>(), board = new ArrayList<>(), all = new ArrayList<>();
-        public int whiteAreas;
+        public int whiteAreas, blobs, pairs, rankOk;
+        public final List<int[]> areas = new ArrayList<>();   // พื้นขาวที่คิดว่าเป็นหน้าไพ่ (x, y, w, h)
     }
 
     private static final class Tmpl {
@@ -156,7 +157,7 @@ public final class PokerVision {
         return o;
     }
 
-    public static boolean BLUR = true;
+    public static boolean BLUR = true, FAR = true;
     public static List<String> DBG;
 
     private static float dist(float[] a, float aspA, int holes, Tmpl t) {
@@ -255,7 +256,7 @@ public final class PokerVision {
     private static int inkClass(int rgb) {
         int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
         int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b));
-        if (mx - mn < 60) return (r * 3 + g * 6 + b) / 10 < 125 ? BLACK : 0;
+        if (mx - mn < 60) return (r * 3 + g * 6 + b) / 10 < 140 ? BLACK : 0;
         if (r > g + 50 && r > b + 50) return RED;
         if (b > r + 40 && b > g + 15) return BLUE;
         if (g > r + 30 && g > b + 15) return GREEN;
@@ -265,7 +266,7 @@ public final class PokerVision {
     private static boolean white(int rgb) {
         int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
         int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b));
-        return mn >= 170 && mx - mn <= 45;
+        return mn >= 150 && mx - mn <= 60;   // ขาว/ครีม/เทาอ่อน
     }
 
     private static final class Blob {
@@ -318,8 +319,9 @@ public final class PokerVision {
                 areas.add(new int[]{fl + x0 * st, ft + y0 * st, bw * st + st, bh * st + st});
         }
         out.whiteAreas = areas.size();
+        out.areas.addAll(areas);
         List<Card> cands = new ArrayList<>();
-        for (int[] a : areas) readArea(P, a[0], a[1], a[2], a[3], cands);
+        for (int[] a : areas) readArea(P, a[0], a[1], a[2], a[3], cands, out);
         // ไพ่ใบหนึ่งมีได้ครั้งเดียว และกรอบมุมไพ่ห้ามซ้อนกัน: เก็บตัวที่เหมือนแม่แบบที่สุด
         Collections.sort(cands, (p, q) -> Float.compare(p.score, q.score));
         boolean[] seen = new boolean[52];
@@ -337,7 +339,7 @@ public final class PokerVision {
         return out;
     }
 
-    private void readArea(BoardReader.Pixels P, int ax, int ay, int aw, int ah, List<Card> cands) {
+    private void readArea(BoardReader.Pixels P, int ax, int ay, int aw, int ah, List<Card> cands, Read out) {
         int[] cls = new int[aw * ah];
         for (int y = 0; y < ah; y++)
             for (int x = 0; x < aw; x++) cls[y * aw + x] = inkClass(P.rgb(ax + x, ay + y));
@@ -376,6 +378,7 @@ public final class PokerVision {
             }
             if (b.n >= 10 && b.h() >= 7 && b.h() < ah * 0.6f && b.cls != OTHER) blobs.add(b);
         }
+        out.blobs += blobs.size();
         // "10" = สองตัวอยู่แนวเดียวกันชิดกัน: ทำเป็นตัวเลขชุดเดียวด้วย
         List<Blob> ranks = new ArrayList<>();
         for (Blob a : blobs)
@@ -399,6 +402,11 @@ public final class PokerVision {
                 ranks.add(m);
             }
         ranks.addAll(blobs);   // คู่ "10" ก่อน ถ้าอ่านเป็น 10 ได้ ตัว 1 กับ 0 จะไม่ถูกอ่านแยก
+        int before = cands.size();
+        // รอบแรกหาดอกเล็กใต้ตัวเลขเท่านั้น ถ้าทั้งพื้นขาวนี้ไม่เจอเลย (ไพ่แบบไม่มีดอกที่มุม) รอบสองใช้ดอกใหญ่กลางไพ่
+        for (int pass = 0; pass < 2; pass++) {
+        if (pass == 1 && (cands.size() > before || !FAR)) break;
+        boolean far = pass == 1;
         for (Blob r0 : ranks) {
             if (r0.paired) continue;
             Blob r = r0;
@@ -427,6 +435,17 @@ public final class PokerVision {
                     bestSide = side;
                 }
             }
+            if (best == null && far) {
+                // ไม่มีดอกเล็กใต้ตัวเลข: ใช้ดอกใหญ่กลางไพ่ใบเดียวกัน (อยู่ใต้ลงไปไม่ไกล)
+                for (Blob s2 : blobs) {
+                    if (s2.cls != r.cls || s2.id == r.id || s2.id == r.id2) continue;
+                    float below = s2.y0 - r.y1;
+                    if (below < 0 || below > 2.5f * rh || s2.h() < 0.6f * rh || s2.h() > 3.2f * rh) continue;
+                    if (Math.abs(s2.cx() - r.cx()) > 1.6f * Math.max(r.w(), s2.w())) continue;
+                    float d = below + Math.abs(s2.cx() - r.cx());
+                    if (d < bestD) { bestD = d; best = s2; bestSide = true; }
+                }
+            }
             boolean split = false;
             if (best == null && r.pa == null && r.h() > 1.45f * r.w()) {
                 // ตัวเลขกับดอกติดกันเป็นก้อนเดียว (เช่นหาง Q แตะดอก): ตัดที่เอวแคบสุด
@@ -439,6 +458,7 @@ public final class PokerVision {
                 }
             }
             if (best == null) continue;
+            out.pairs++;
             boolean[] rm = blobMask(id, aw, r);
             float[] rf = grid(rm, r.w(), 0, 0, r.w(), r.h());
             int rhol = holes(rm, r.w(), r.h());
@@ -459,6 +479,7 @@ public final class PokerVision {
             for (int k = 0; k < 13; k++) if (k != rank && per[k] < second) second = per[k];
             if (DBG != null) DBG.add(String.format("%s rd=%.2f 2nd=%.2f at %d,%d h=%d", RANK_TXT[rank], rd, second, ax + r.x0, ay + r.y0, r.h()));
             if (rd > (split ? rankMax - 0.12f : rankMax)) continue;
+            out.rankOk++;
             boolean[] smk = blobMask(id, aw, best);
             float[] sf = grid(smk, best.w(), 0, 0, best.w(), best.h());
             int shol = holes(smk, best.w(), best.h());
@@ -496,6 +517,7 @@ public final class PokerVision {
             c.sure = rd < learnMax && second - rd > learnMargin;
             cands.add(c);
             if (r0.pa != null && rank == 8) { r0.pa.paired = true; r0.pb.paired = true; }
+        }
         }
     }
 
