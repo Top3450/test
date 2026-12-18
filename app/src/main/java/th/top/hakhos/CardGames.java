@@ -204,7 +204,8 @@ public final class CardGames {
     /** น้ำหนักการตัดสินใจดัมมี่ (เทรนจากการเล่นจำลอง) */
     public static final double[] DW = {0.667, 50, 50, 0.4, 0.9, 300, 120, 120, 25, 20, 50, 10, 30, 45, 0.5, -10};   // เทรน 1000 เกม: เก็บจากกองง่ายขึ้นเล็กน้อย
     public static final ThreadLocal<double[]> DWT = ThreadLocal.withInitial(DW::clone);
-    public static boolean NO_ROLLOUT;
+    public static boolean NO_ROLLOUT, PICK_ROLLOUT = true;
+    public static int MAX_CANDS = 4;
 
     public static int lastPick() { return TLS.get()[1]; }
 
@@ -536,6 +537,50 @@ public final class CardGames {
         return false;
     }
 
+    /**
+     * ค่าคาดหวังของการกระทำตานี้: cards = ไพ่หลังเก็บ (res = ชุดที่ลงได้) หรือ null = จั่ว (สุ่มใบที่จั่วได้)
+     * = แต้มที่ลง/ฝากตานี้ + ผลจำลองจนจบเกมหลังทิ้ง
+     */
+    private static double evalAction(int[] cards, int[] res, List<int[]> table, int[] pool, int np, int opp, int oppN, int deck,
+                                     DummyMemory mem, java.util.Random rnd, int samples) {
+        if (np <= opp * oppN + 1) return 0;
+        double sum = 0;
+        for (int sIt = 0; sIt < samples; sIt++) {
+            List<Integer> h = new ArrayList<>();
+            List<int[]> tbl = new ArrayList<>(table);
+            int n = np;
+            double banked = 0;
+            if (res == null) {
+                for (int c : cards) h.add(c);
+                int j = rnd.nextInt(n);
+                int drawn = pool[j];
+                pool[j] = pool[n - 1];
+                pool[n - 1] = drawn;
+                n--;
+                h.add(drawn);
+                banked += DummySim.meld(h, tbl);
+            } else {
+                List<Integer> md = new ArrayList<>();
+                for (int k = 0; k < cards.length; k++) {
+                    if ((res[1] & (1 << k)) != 0) { md.add(cards[k]); banked += dummyValue(cards[k]); }
+                    else h.add(cards[k]);
+                }
+                DummySim.meld(md, tbl);   // แบ่งเป็นชุดลงโต๊ะ
+                banked += DummySim.meld(h, tbl);
+            }
+            banked += DummySim.lay(h, tbl);
+            if (h.size() <= 1) {
+                sum += banked + 50 + oppN * 8;   // น็อคตานี้เลย
+                continue;
+            }
+            int d = DummySim.discard(h);
+            h.remove((Integer) d);
+            double pp = mem != null ? mem.pickProb(d) : 0.8;
+            sum += banked + DummySim.rollout(h, d, pool, n, opp, oppN, Math.max(0, deck - (res == null ? 1 : 0)), tbl, pp, rnd);
+        }
+        return sum / samples;
+    }
+
     /** phase: 1 = ยังไม่จั่ว (เห็นปุ่มเก็บ/จั่ว), 0 = จั่วแล้วหรือรอตาบอท */
     public static String dummyAdvice(int[] hand, int[] pile, List<int[]> table, boolean headInPile, DummyMemory mem, int players, int phase) {
         StringBuilder sb = new StringBuilder();
@@ -572,6 +617,38 @@ public final class CardGames {
                 bestRes = res;
                 bestCards = all;
             }
+        }
+        // จำลองจนจบเกมเพื่อเลือกระหว่าง จั่ว กับ เก็บแต่ละใบ (ไม่ใช่ดูแค่แต้มที่ได้ตอนนี้)
+        if (phase == 1 && !NO_ROLLOUT && PICK_ROLLOUT) {
+            boolean[] gone0 = new boolean[52];
+            if (mem != null) for (int c = 0; c < 52; c++) gone0[c] = mem.seen[c];
+            for (int c : pile) gone0[c] = true;
+            for (int[] m : table) for (int c : m) gone0[c] = true;
+            for (int c : hand) gone0[c] = true;
+            int oppT0 = mem != null ? mem.oppTotal(hand, pile, table) : -1;
+            int opp0 = Math.max(1, players - 1);
+            int oppN0 = oppT0 >= 0 ? Math.max(1, Math.round(oppT0 / (float) opp0)) : Math.min(Math.max(3, hand.length), 11);
+            int[] pool0 = new int[52];
+            int np0 = 0;
+            for (int c = 0; c < 52; c++) if (!gone0[c]) pool0[np0++] = c;
+            int deck0 = mem != null && mem.deck >= 0 ? mem.deck : Math.max(0, np0 - opp0 * oppN0);
+            java.util.Random rr = new java.util.Random(777);
+            double bestEv = evalAction(hand, null, table, pool0, np0, opp0, oppN0, deck0, mem, rr, 120);   // จั่ว
+            int pickI = -1;
+            for (int i = 0; i < pile.length; i++) {
+                int take = pile.length - i;
+                if (hand.length + take > 14) continue;
+                int[] all = new int[hand.length + take];
+                System.arraycopy(hand, 0, all, 0, hand.length);
+                System.arraycopy(pile, i, all, hand.length, take);
+                TLS.get()[0] = (1 << hand.length) - 1;
+                int[] res = bestMelds(all, hand.length);
+                TLS.get()[0] = -1;
+                if (res[0] < 0) continue;   // เก็บไม่ได้ตามกติกา
+                double ev = evalAction(all, res, table, pool0, np0, opp0, oppN0, deck0, mem, rr, 120) + (pile[i] == head ? 50 : 0);
+                if (ev > bestEv) { bestEv = ev; pickI = i; bestRes = res; bestCards = all; }
+            }
+            bestI = pickI;
         }
         int[] after = hand, afterRes = cur;
         TLS.get()[1] = bestI;
@@ -678,7 +755,7 @@ public final class CardGames {
         int opp = Math.max(1, players - 1);
         int oppN = oppAvg >= 0 ? (int) Math.max(1, Math.round(oppAvg)) : Math.min(Math.max(3, hand.length), 11);
         int deckLeft = mem != null && mem.deck >= 0 ? mem.deck : Math.max(0, np - opp * oppN);
-        int cands = Math.min(4, order.length), samples = NO_ROLLOUT ? 0 : 150;
+        int cands = Math.min(MAX_CANDS, order.length), samples = NO_ROLLOUT ? 0 : 250;
         java.util.Random rnd = new java.util.Random(12345);
         int bestD = rest.get(order[0]);
         String why = whyAll[order[0]];
