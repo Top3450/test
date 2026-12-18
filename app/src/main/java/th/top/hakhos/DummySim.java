@@ -100,7 +100,7 @@ public final class DummySim {
 
     /** ทิ้งแบบบอท: ใบแต้มสูงที่ไม่มีคู่/ใบใกล้กัน ถ้าทุกใบมีคู่ ทิ้งใบแต้มสูงสุด */
     static int discard(List<Integer> h) {
-        int best = -1, bv = -1;
+        int best = -1, bv = Integer.MIN_VALUE;
         for (int pass = 0; pass < 2 && best < 0; pass++)
             for (int c : h) {
                 boolean partner = false;
