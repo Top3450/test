@@ -353,10 +353,21 @@ public final class PokerVision {
     }
 
     /**
-     * จำนวนไพ่ที่เหลือในกองจั่ว: หาไพ่หลังสีแดง (ขนาดเท่าไพ่) แล้วอ่านตัวเลขสีขาวบนนั้น ไม่เจอ = -1
+     * จำนวนไพ่ที่เหลือในกองจั่ว: ไพ่หลังสีแดงที่ใหญ่ที่สุดที่มีตัวเลข ไม่เจอ = -1
      */
     public int readDeck(BoardReader.Pixels P, int fl, int ft, int fw, int fh) {
-        if (digitT.isEmpty() || fw < 40 || fh < 40) return -1;
+        int best = -1, area = 0;
+        for (int[] b : readBacks(P, fl, ft, fw, fh)) if (b[2] * b[3] > area) { area = b[2] * b[3]; best = b[4]; }
+        return best;
+    }
+
+    /**
+     * ไพ่หลังสีแดงที่มีตัวเลขสีขาวทุกใบบนจอ: กองจั่ว (ใหญ่ ขนาดไพ่) และไพ่หลังเล็กข้างจอ = จำนวนไพ่ในมือบอท
+     * คืน {x, y, w, h, ตัวเลข}
+     */
+    public List<int[]> readBacks(BoardReader.Pixels P, int fl, int ft, int fw, int fh) {
+        List<int[]> out = new ArrayList<>();
+        if (digitT.isEmpty() || fw < 40 || fh < 40) return out;
         final int st = 3;
         int gw = fw / st, gh = fh / st;
         boolean[] red = new boolean[gw * gh];
@@ -366,8 +377,7 @@ public final class PokerVision {
                 red[gy * gw + gx] = r >= 160 && g <= 110 && b <= 110 && r - g >= 80;
             }
         int[] lab = new int[gw * gh], stack = new int[gw * gh];
-        int nl = 0, bestArea = 0;
-        int[] best = null;
+        int nl = 0;
         for (int i = 0; i < red.length; i++) {
             if (!red[i] || lab[i] != 0) continue;
             nl++;
@@ -389,17 +399,31 @@ public final class PokerVision {
             }
             int bw = (x1 - x0 + 1) * st, bh = (y1 - y0 + 1) * st;
             float asp = bw / (float) bh;
-            if (bh < 45 || asp < 0.5f || asp > 0.9f || cnt * 9 < bw * bh * 0.4f) continue;
-            if (cnt > bestArea) { bestArea = cnt; best = new int[]{fl + x0 * st, ft + y0 * st, bw, bh}; }
+            if (bh < 24 || asp < 0.5f || asp > 1.0f || cnt * 9 < bw * bh * 0.4f) continue;
+            int v = digitsIn(P, fl + x0 * st, ft + y0 * st, bw, bh);
+            if (v >= 0) out.add(new int[]{fl + x0 * st, ft + y0 * st, bw, bh, v});
         }
-        if (best == null) return -1;
-        // ตัวเลขสีขาวในไพ่หลัง
-        int ax = best[0], ay = best[1], aw = best[2], ah = best[3];
+        return out;
+    }
+
+    /** อ่านตัวเลขสีขาว 1–2 หลักในกรอบ (บนพื้นแดง) ลองหลายระดับความขาว เลือกที่ตรงแบบที่สุด ไม่ได้ = -1 */
+    private int digitsIn(BoardReader.Pixels P, int ax, int ay, int aw, int ah) {
+        float[] sc = new float[1];
+        int best = -1;
+        float bs = 1e9f;
+        for (int thr : new int[]{200, 160}) {
+            int v = digitsIn(P, ax, ay, aw, ah, thr, sc);
+            if (v >= 0 && sc[0] < bs) { bs = sc[0]; best = v; }
+        }
+        return best;
+    }
+
+    private int digitsIn(BoardReader.Pixels P, int ax, int ay, int aw, int ah, int thr, float[] score) {
         boolean[] wm = new boolean[aw * ah];
         for (int y = 0; y < ah; y++)
             for (int x = 0; x < aw; x++) {
                 int c = P.rgb(ax + x, ay + y);
-                wm[y * aw + x] = Math.min((c >> 16) & 255, Math.min((c >> 8) & 255, c & 255)) >= 200;
+                wm[y * aw + x] = Math.min((c >> 16) & 255, Math.min((c >> 8) & 255, c & 255)) >= thr;
             }
         int[] id = new int[aw * ah];
         List<int[]> blobs = new ArrayList<>();   // x0,y0,x1,y1,id
@@ -428,11 +452,13 @@ public final class PokerVision {
                     }
             }
             int bh = y1 - y0 + 1;
-            if (bh >= ah * 0.18f && bh <= ah * 0.7f && cnt >= 15) blobs.add(new int[]{x0, y0, x1, y1, nid});
+            // ตัวเลขต้องอยู่ข้างใน ไม่แตะขอบกรอบ (กันมุมขอบขาวของไพ่)
+            if (bh >= ah * 0.18f && bh <= ah * 0.75f && cnt >= 12 && x0 > 0 && y0 > 0 && x1 < aw - 1 && y1 < ah - 1) blobs.add(new int[]{x0, y0, x1, y1, nid});
         }
         if (blobs.isEmpty() || blobs.size() > 2) return -1;
         Collections.sort(blobs, (p, q) -> p[0] - q[0]);
         int val = 0;
+        float tot = 0;
         for (int[] b : blobs) {
             int bw = b[2] - b[0] + 1, bh = b[3] - b[1] + 1;
             boolean[] m = new boolean[bw * bh];
@@ -448,8 +474,79 @@ public final class PokerVision {
             }
             if (bd > 0.45f) return -1;
             val = val * 10 + dg;
+            tot += bd;
         }
+        score[0] = tot / blobs.size();
         return val;
+    }
+
+    /**
+     * ใบหัว: เกมแปะป้าย "50" สีฟ้าเฉียงที่มุมซ้ายล่างของหน้าไพ่ ดูใต้มุมตัวเลขของไพ่บนโต๊ะแต่ละใบ คืนรหัสไพ่ หรือ -1
+     */
+    public static int headCard(BoardReader.Pixels P, List<Card> cards) {
+        int best = -1;
+        float bf = 0.05f;
+        for (Card c : cards) {
+            int x0 = Math.round(c.x - 0.1f * c.h), x1 = Math.round(c.x + 0.4f * c.h);
+            int y0 = Math.round(c.y + 0.75f * c.h), y1 = Math.round(c.y + 1.5f * c.h);
+            int n = 0, tot = 0;
+            for (int y = y0; y < y1; y += 2)
+                for (int x = x0; x < x1; x += 2) {
+                    int p = P.rgb(x, y), r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+                    tot++;
+                    if (b >= 150 && b - r >= 60 && b - g >= 15 && !(g >= 200 && r < 120)) n++;
+                }
+            float f = tot > 0 ? n / (float) tot : 0;
+            if (f > bf) { bf = f; best = c.card(); }
+        }
+        return best;
+    }
+
+    /**
+     * ป้าย "50" สีฟ้าบนไพ่ (เกมใช้บอกใบหัว) คืน {x, y, w, h} ของป้าย
+     */
+    public static List<int[]> readRibbons(BoardReader.Pixels P, int fl, int ft, int fw, int fh) {
+        List<int[]> out = new ArrayList<>();
+        final int st = 2;
+        int gw = fw / st, gh = fh / st;
+        if (gw < 4 || gh < 4) return out;
+        boolean[] m = new boolean[gw * gh];
+        for (int gy = 0; gy < gh; gy++)
+            for (int gx = 0; gx < gw; gx++) {
+                int c = P.rgb(fl + gx * st, ft + gy * st), r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+                // ฟ้า แต่ไม่ใช่ฟ้าสดของกรอบที่แอพวาดเอง (00E5FF)
+                m[gy * gw + gx] = b >= 150 && b - r >= 60 && b - g >= 15 && !(r < 50 && g > 200);
+            }
+        int[] lab = new int[gw * gh], stack = new int[gw * gh];
+        int nl = 0;
+        for (int i = 0; i < m.length; i++) {
+            if (!m[i] || lab[i] != 0) continue;
+            nl++;
+            int sp = 0, cnt = 0, x0 = gw, y0 = gh, x1 = 0, y1 = 0;
+            stack[sp++] = i;
+            lab[i] = nl;
+            while (sp > 0) {
+                int c = stack[--sp];
+                cnt++;
+                int cx = c % gw, cy = c / gw;
+                if (cx < x0) x0 = cx;
+                if (cx > x1) x1 = cx;
+                if (cy < y0) y0 = cy;
+                if (cy > y1) y1 = cy;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int nx = cx + dx, ny = cy + dy;
+                        if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
+                        int j = ny * gw + nx;
+                        if (m[j] && lab[j] == 0) { lab[j] = nl; stack[sp++] = j; }
+                    }
+            }
+            int bw = (x1 - x0 + 1) * st, bh = (y1 - y0 + 1) * st;
+            float asp = bw / (float) bh;
+            if (bw < 10 || bh < 10 || bw > 80 || bh > 80 || asp < 0.5f || asp > 2f || cnt * st * st < bw * bh * 0.25f) continue;
+            out.add(new int[]{fl + x0 * st, ft + y0 * st, bw, bh});
+        }
+        return out;
     }
 
     /** ปุ่มเขียวใหญ่ (เช่น "เก็บ" กับ "จั่ว" ของดัมมี่) มีกี่ปุ่ม: 2 ปุ่มขึ้นไป = ตาเรา ยังไม่จั่ว */

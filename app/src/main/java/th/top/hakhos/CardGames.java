@@ -199,17 +199,19 @@ public final class CardGames {
     }
 
     /** จัดชุดให้ได้แต้มลงมากที่สุด: คืน [แต้มที่ลงได้, mask ที่ลง] */
-    private static final ThreadLocal<int[]> TLS = ThreadLocal.withInitial(() -> new int[]{-1, -1, -1});   // handMask, ใบที่เก็บ, ใบที่ทิ้ง
+    private static final ThreadLocal<int[]> TLS = ThreadLocal.withInitial(() -> new int[]{-1, -1, -1, 0});   // handMask, ใบที่เก็บ, ใบที่ทิ้ง, ลุ้นน็อคมืด
 
     /** น้ำหนักการตัดสินใจดัมมี่ (เทรนจากการเล่นจำลอง) */
     public static final double[] DW = {0.667, 50, 50, 0.4, 0.9, 300, 120, 120, 25, 20, 50, 10, 30, 45, 0.5, -10};   // เทรน 1000 เกม: เก็บจากกองง่ายขึ้นเล็กน้อย
     public static final ThreadLocal<double[]> DWT = ThreadLocal.withInitial(DW::clone);
-    public static boolean NO_ROLLOUT, PICK_ROLLOUT = true;
+    public static boolean NO_ROLLOUT, PICK_ROLLOUT = true, NO_INFER;
     public static int MAX_CANDS = 4;
 
     public static int lastPick() { return TLS.get()[1]; }
 
     public static int lastDiscard() { return TLS.get()[2]; }
+
+    public static boolean lastHold() { return TLS.get()[3] == 1; }
 
     static int[] bestMelds(int[] cards, int mustIdx) {
         int n = cards.length;
@@ -537,19 +539,28 @@ public final class CardGames {
         return false;
     }
 
+    /** โอกาสชนะตานี้มีค่าเท่ากับกี่แต้ม (ยิ่งนำยิ่งเล่นเซฟ ยิ่งตามยิ่งเล่นเสี่ยง) */
+    public static double WIN_K = 30;
+
     /**
      * ค่าคาดหวังของการกระทำตานี้: cards = ไพ่หลังเก็บ (res = ชุดที่ลงได้) หรือ null = จั่ว (สุ่มใบที่จั่วได้)
-     * = แต้มที่ลง/ฝากตานี้ + ผลจำลองจนจบเกมหลังทิ้ง
+     * = ผลต่างแต้มทั้งเกมเฉลี่ย (จำลองจนจบ) · out[0] = โอกาสชนะ
      */
-    private static double evalAction(int[] cards, int[] res, List<int[]> table, int[] pool, int np, int opp, int oppN, int deck,
-                                     DummyMemory mem, java.util.Random rnd, int samples) {
-        if (np <= opp * oppN + 1) return 0;
-        double sum = 0;
+    private static double evalAction(int[] cards, int[] res, List<int[]> table, int[] pool, int np, DummySim.Ctx base,
+                                     DummyMemory mem, java.util.Random rnd, int samples, double[] out) {
+        int need = 1;
+        for (int z : base.oppSizes) need += z;
+        out[0] = 0.5;
+        if (np <= need) return 0;
+        DummySim.Ctx x = base.copy();
+        double sum = 0, wins = 0;
         for (int sIt = 0; sIt < samples; sIt++) {
             List<Integer> h = new ArrayList<>();
             List<int[]> tbl = new ArrayList<>(table);
             int n = np;
+            int tb0 = tbl.size();
             double banked = 0;
+            int laidSuits = 0;
             if (res == null) {
                 for (int c : cards) h.add(c);
                 int j = rnd.nextInt(n);
@@ -558,27 +569,75 @@ public final class CardGames {
                 pool[n - 1] = drawn;
                 n--;
                 h.add(drawn);
-                banked += DummySim.meld(h, tbl);
             } else {
                 List<Integer> md = new ArrayList<>();
                 for (int k = 0; k < cards.length; k++) {
-                    if ((res[1] & (1 << k)) != 0) { md.add(cards[k]); banked += dummyValue(cards[k]); }
+                    if ((res[1] & (1 << k)) != 0) { md.add(cards[k]); banked += dummyValue(cards[k]); laidSuits |= 1 << (cards[k] & 3); }
                     else h.add(cards[k]);
                 }
                 DummySim.meld(md, tbl);   // แบ่งเป็นชุดลงโต๊ะ
-                banked += DummySim.meld(h, tbl);
             }
-            banked += DummySim.lay(h, tbl);
+            List<Integer> before = new ArrayList<>(h);
+            banked += DummySim.meld(h, tbl) + DummySim.lay(h, tbl);
+            for (int c : before) if (!h.contains(c)) laidSuits |= 1 << (c & 3);
+            boolean laidNow = laidSuits != 0;
+            double r;
             if (h.size() <= 1) {
-                sum += banked + 50 + oppN * 8;   // น็อคตานี้เลย
-                continue;
+                double knock = DummySim.knockBonus(base, base.myLaid, base.mySuits | laidSuits);
+                int zmin = 99;
+                for (int z : base.oppSizes) zmin = Math.min(zmin, z);
+                r = base.myPts0 + banked + knock - (base.botPts0 - zmin * 7);   // น็อคตานี้เลย (บอทติดไพ่ในมือใบละ ~7)
+            } else {
+                int d = DummySim.discard(h);
+                h.remove((Integer) d);
+                x.pickProb = mem != null ? mem.pickProb(d) : 0.8;
+                x.myPts0 = base.myPts0 + banked;
+                x.myLaid = base.myLaid || laidNow;
+                x.mySuits = base.mySuits | laidSuits;
+                x.deckLeft = Math.max(0, base.deckLeft - (res == null ? 1 : 0));
+                r = DummySim.rollout(h, d, pool, n, tbl, x, rnd);
             }
-            int d = DummySim.discard(h);
-            h.remove((Integer) d);
-            double pp = mem != null ? mem.pickProb(d) : 0.8;
-            sum += banked + DummySim.rollout(h, d, pool, n, opp, oppN, Math.max(0, deck - (res == null ? 1 : 0)), tbl, pp, rnd);
+            sum += r;
+            if (r > 0) wins++;
+            else if (r == 0) wins += 0.5;
         }
+        out[0] = wins / samples;
         return sum / samples;
+    }
+
+    /** สถานะเกมสำหรับจำลอง: จำนวนไพ่บอทแต่ละตัว แต้มที่ลงไปแล้ว น็อคมืด/สี และการเดาไพ่บอท */
+    private static DummySim.Ctx baseCtx(int[] hand, int[] pile, List<int[]> table, DummyMemory mem, int players, int np) {
+        DummySim.Ctx x = new DummySim.Ctx();
+        int opp = Math.max(1, players - 1);
+        int[] sizes;
+        if (mem != null && mem.botCards != null && mem.botCards.length > 0) {
+            sizes = new int[mem.botCards.length];
+            for (int i = 0; i < sizes.length; i++) sizes[i] = Math.max(1, mem.botCards[i]);
+            opp = sizes.length;
+        } else {
+            int oppT = mem != null ? mem.oppTotal(hand, pile, table) : -1;
+            int each = oppT >= 0 ? Math.max(1, Math.round(oppT / (float) opp)) : Math.min(Math.max(3, hand.length), 11);
+            sizes = new int[opp];
+            java.util.Arrays.fill(sizes, each);
+        }
+        x.oppSizes = sizes;
+        int tot = 0;
+        for (int z : sizes) tot += z;
+        x.deckLeft = mem != null && mem.deck >= 0 ? mem.deck : Math.max(0, np - tot);
+        if (mem != null) {
+            x.w = NO_INFER ? null : mem.inferWeights(table);
+            x.myPts0 = mem.myPoints();
+            int others = mem.othersPoints(table);
+            x.botPts0 = others / (double) opp;
+            x.myLaid = mem.myLaidAny();
+            x.mySuits = mem.mySuits();
+            int bs = 0;
+            for (int[] m : table) for (int c : m) if (!mem.mine[c]) bs |= 1 << (c & 3);
+            x.botLaid = bs != 0 || !mem.watchedStart;
+            x.botSuits = bs == 0 ? 0 : opp == 1 && mem.watchedStart ? bs : 15;
+            x.darkSuit = mem.darkSuit;
+        }
+        return x;
     }
 
     /** phase: 1 = ยังไม่จั่ว (เห็นปุ่มเก็บ/จั่ว), 0 = จั่วแล้วหรือรอตาบอท */
@@ -587,10 +646,15 @@ public final class CardGames {
         double[] W = DWT.get();
         TLS.get()[1] = -1;
         TLS.get()[2] = -1;
+        TLS.get()[3] = 0;
         int handPts = 0;
         for (int c : hand) handPts += dummyValue(c);
         int[] cur = hand.length <= 14 ? bestMelds(hand, -1) : new int[]{0, 0};
-        int head = headInPile && pile.length > 0 ? pile[0] : -1;
+        // หัว: ใช้ใบที่รู้แน่ (ป้าย 50 / จำจากต้นเกม) ถ้าไม่รู้ = ใบแรกของกองทิ้ง
+        int head = -1;
+        if (mem != null && mem.headCard >= 0) {
+            if (!mem.headGone) for (int c : pile) if (c == mem.headCard) head = c;
+        } else if (headInPile && pile.length > 0) head = pile[0];
         // 1) เก็บจากกอง: ใบที่ i (เอาใบที่ใหม่กว่ามาด้วย) ต้องลงเป็นชุดได้ทันที
         double bestGain = W[15];
         int bestI = -1;
@@ -619,21 +683,21 @@ public final class CardGames {
             }
         }
         // จำลองจนจบเกมเพื่อเลือกระหว่าง จั่ว กับ เก็บแต่ละใบ (ไม่ใช่ดูแค่แต้มที่ได้ตอนนี้)
+        double pickWin = -1;
         if (phase == 1 && !NO_ROLLOUT && PICK_ROLLOUT) {
             boolean[] gone0 = new boolean[52];
             if (mem != null) for (int c = 0; c < 52; c++) gone0[c] = mem.seen[c];
             for (int c : pile) gone0[c] = true;
             for (int[] m : table) for (int c : m) gone0[c] = true;
             for (int c : hand) gone0[c] = true;
-            int oppT0 = mem != null ? mem.oppTotal(hand, pile, table) : -1;
-            int opp0 = Math.max(1, players - 1);
-            int oppN0 = oppT0 >= 0 ? Math.max(1, Math.round(oppT0 / (float) opp0)) : Math.min(Math.max(3, hand.length), 11);
             int[] pool0 = new int[52];
             int np0 = 0;
             for (int c = 0; c < 52; c++) if (!gone0[c]) pool0[np0++] = c;
-            int deck0 = mem != null && mem.deck >= 0 ? mem.deck : Math.max(0, np0 - opp0 * oppN0);
+            DummySim.Ctx bc = baseCtx(hand, pile, table, mem, players, np0);
             java.util.Random rr = new java.util.Random(777);
-            double bestEv = evalAction(hand, null, table, pool0, np0, opp0, oppN0, deck0, mem, rr, 120);   // จั่ว
+            double[] wo = new double[1];
+            double bestEv = evalAction(hand, null, table, pool0, np0, bc, mem, rr, 120, wo) + WIN_K * wo[0];   // จั่ว
+            pickWin = wo[0];
             int pickI = -1;
             for (int i = 0; i < pile.length; i++) {
                 int take = pile.length - i;
@@ -645,8 +709,10 @@ public final class CardGames {
                 int[] res = bestMelds(all, hand.length);
                 TLS.get()[0] = -1;
                 if (res[0] < 0) continue;   // เก็บไม่ได้ตามกติกา
-                double ev = evalAction(all, res, table, pool0, np0, opp0, oppN0, deck0, mem, rr, 120) + (pile[i] == head ? 50 : 0);
-                if (ev > bestEv) { bestEv = ev; pickI = i; bestRes = res; bestCards = all; }
+                DummySim.Ctx hc = bc;
+                if (pile[i] == head) { hc = bc.copy(); hc.myPts0 += 50; }   // เกิดหัว
+                double ev = evalAction(all, res, table, pool0, np0, hc, mem, rr, 120, wo) + WIN_K * wo[0];
+                if (ev > bestEv) { bestEv = ev; pickI = i; bestRes = res; bestCards = all; pickWin = wo[0]; }
             }
             bestI = pickI;
         }
@@ -667,8 +733,11 @@ public final class CardGames {
         // บอทใกล้น็อค: ไพ่ในมือบอทเฉลี่ยเหลือน้อย = เล่นป้องกัน
         int oppT = mem != null ? mem.oppTotal(hand, pile, table) : -1;
         double oppAvg = oppT >= 0 ? oppT / (double) Math.max(1, players - 1) : -1;
-        boolean defend = oppAvg >= 0 && oppAvg <= 3.0;
-        if (defend) sb.append(" · ⚠ บอทเหลือไพ่เฉลี่ย ").append(String.format(java.util.Locale.US, "%.1f", oppAvg)).append(" ใบ เล่นป้องกัน");
+        int botMin = -1;
+        if (mem != null && mem.botCards != null && mem.botCards.length > 0) { botMin = 99; for (int z : mem.botCards) botMin = Math.min(botMin, z); }
+        boolean defend = botMin >= 0 ? botMin <= 3 : oppAvg >= 0 && oppAvg <= 3.0;
+        if (defend && botMin >= 0) sb.append(" · ⚠ บอทเหลือ ").append(botMin).append(" ใบ เล่นป้องกัน");
+        else if (defend) sb.append(" · ⚠ บอทเหลือไพ่เฉลี่ย ").append(String.format(java.util.Locale.US, "%.1f", oppAvg)).append(" ใบ เล่นป้องกัน");
         // 2) ลงชุด
         List<Integer> melded = new ArrayList<>(), rest = new ArrayList<>();
         for (int k = 0; k < after.length; k++) ((afterRes[1] & (1 << k)) != 0 ? melded : rest).add(after[k]);
@@ -704,13 +773,24 @@ public final class CardGames {
         }
         if (!laid.isEmpty()) sb.append(" · ③ ฝาก ").append(names(laid)).append(" (+").append(layPts).append(")");
         // 4) น็อค หรือ ทิ้งใบที่ปลอดภัยที่สุด
+        // โบนัสน็อค: น็อคมืด (ยังไม่เคยลงเลย) ×2 · น็อคสี (ลงดอกเดียวทั้งเกม) ×2
+        int kb = 50;
+        String kt = "";
+        if (mem != null && mem.darkSuit) {
+            if (!mem.myLaidAny()) { kb *= 2; kt += " น็อคมืด"; }
+            int ks = mem.mySuits();
+            for (int c : melded) ks |= 1 << (c & 3);
+            for (int c : laid) ks |= 1 << (c & 3);
+            if (Integer.bitCount(ks) == 1) { kb *= 2; kt += " น็อคสี"; }
+        }
+        String kn = "น็อค" + (kt.isEmpty() ? "" : " (" + kt.trim() + ")") + "! ทิ้ง ";
         if (rest.size() == 1 && phase == 0 && hand.length == 1) {
             // ในมือใบเดียวและไม่มีปุ่ม = ตาบอทอยู่ (ถ้าจั่วแล้วต้องมีอย่างน้อย 2 ใบ)
-            return "รอตาบอท · ตาหน้า ถ้าใบที่จั่วมาลงหรือฝากได้ = น็อค! ทิ้ง " + n(rest.get(0)) + " (+50)";
+            return "รอตาบอท · ตาหน้า ถ้าใบที่จั่วมาลงหรือฝากได้ = " + kn + n(rest.get(0)) + " (+" + kb + ")";
         }
         if (rest.size() == 1) {
-            if (bestI >= 0 || phase == 0) sb.append(" · ④ น็อค! ทิ้ง ").append(n(rest.get(0))).append(" (+50)");
-            else sb.append(" · ④ ถ้าใบที่จั่วมาลงหรือฝากได้ = น็อค! ทิ้ง ").append(n(rest.get(0))).append(" (+50) ถ้าไม่ได้ ทิ้งใบที่จั่วมา");
+            if (bestI >= 0 || phase == 0) sb.append(" · ④ ").append(kn).append(n(rest.get(0))).append(" (+").append(kb).append(")");
+            else sb.append(" · ④ ถ้าใบที่จั่วมาลงหรือฝากได้ = ").append(kn).append(n(rest.get(0))).append(" (+").append(kb).append(") ถ้าไม่ได้ ทิ้งใบที่จั่วมา");
             return sb.toString();
         }
         if (rest.isEmpty()) return sb.append(" · ลงหมดแล้ว ต้องเหลือ 1 ใบไว้ทิ้งน็อค").toString();
@@ -752,33 +832,124 @@ public final class CardGames {
         int[] pool = new int[52];
         int np = 0;
         for (int c = 0; c < 52; c++) if (!gone[c]) pool[np++] = c;
-        int opp = Math.max(1, players - 1);
-        int oppN = oppAvg >= 0 ? (int) Math.max(1, Math.round(oppAvg)) : Math.min(Math.max(3, hand.length), 11);
-        int deckLeft = mem != null && mem.deck >= 0 ? mem.deck : Math.max(0, np - opp * oppN);
+        DummySim.Ctx bc = baseCtx(hand, pile, table, mem, players, np);
+        if (head >= 0 && bestI >= 0 && pile[bestI] == head) bc.myPts0 += 50;
+        bc.myPts0 += meldPts + layPts;
+        int laidS = 0;
+        for (int c : melded) laidS |= 1 << (c & 3);
+        for (int c : laid) laidS |= 1 << (c & 3);
+        boolean laidNow = laidS != 0;
+        boolean myLaid0 = bc.myLaid;
+        bc.myLaid = bc.myLaid || laidNow;
+        bc.mySuits |= laidS;
+        int need = 1;
+        for (int z : bc.oppSizes) need += z;
         int cands = Math.min(MAX_CANDS, order.length), samples = NO_ROLLOUT ? 0 : 250;
         java.util.Random rnd = new java.util.Random(12345);
-        int bestD = rest.get(order[0]);
-        String why = whyAll[order[0]];
-        double bestS = Double.MAX_VALUE;
+        double[] evs = new double[cands], winP = new double[cands];
+        boolean[] simd = new boolean[cands];
+        double minEv = Double.MAX_VALUE;
         for (int oi = 0; oi < cands; oi++) {
             int idx = order[oi], c = rest.get(idx);
-            double ev = 0, feed = 0;
-            if (samples > 0 && np >= opp * oppN + 1 && heur[idx] < 150) {
-                // จำลองจนจบเกม: บอทเก็บ/ลง/ฝาก/น็อค ตามนิสัยที่จำไว้
+            if (samples > 0 && np >= need && heur[idx] < 150) {
+                // จำลองจนจบเกม: บอทเก็บ/ลง/ฝาก/น็อค ตามนิสัยที่จำไว้ มือบอทสุ่มตามที่เดาไว้
                 List<Integer> keep = new ArrayList<>();
                 for (int o : rest) if (o != c) keep.add(o);
-                double pp = mem != null ? mem.pickProb(c) : 0.8;
-                for (int sIt = 0; sIt < samples; sIt++)
-                    ev += DummySim.rollout(keep, c, pool, np, opp, oppN, deckLeft, ms, pp, rnd);
-                ev /= samples;
+                bc.pickProb = mem != null ? mem.pickProb(c) : 0.8;
+                double ev = 0, wn = 0;
+                for (int sIt = 0; sIt < samples; sIt++) {
+                    double r = DummySim.rollout(keep, c, pool, np, ms, bc, rnd);
+                    ev += r;
+                    wn += r > 0 ? 1 : r == 0 ? 0.5 : 0;
+                }
+                evs[oi] = ev / samples;
+                winP[oi] = wn / samples;
+                simd[oi] = true;
+                minEv = Math.min(minEv, evs[oi]);
             }
-            // คะแนน = เสี่ยง/เสียของ − แต้มที่คาดว่าจะได้ + โอกาสที่บอทเก็บใบนี้ไปใช้
-            double sc = heur[idx] * (defend ? Math.min(1, W[14] * 1.6) : W[14]) - ev;
-            if (sc < bestS) { bestS = sc; bestD = c; why = whyAll[idx]; }
+        }
+        int bestD = rest.get(order[0]);
+        String why = whyAll[order[0]];
+        double bestS = Double.MAX_VALUE, bestWin = -1;
+        double[] scs = new double[cands];
+        for (int oi = 0; oi < cands; oi++) {
+            int idx = order[oi], c = rest.get(idx);
+            double val = simd[oi] ? evs[oi] + WIN_K * winP[oi] : minEv == Double.MAX_VALUE ? 0 : minEv - 50;
+            // คะแนน = เสี่ยง/เสียของ − (แต้มที่คาดว่าจะได้ + ค่าโอกาสชนะ)
+            double sc = heur[idx] * (defend ? Math.min(1, W[14] * 1.6) : W[14]) - val;
+            scs[oi] = sc;
+            if (sc < bestS) { bestS = sc; bestD = c; why = whyAll[idx]; bestWin = simd[oi] ? winP[oi] : -1; }
+        }
+        // ลุ้นน็อคมืด: ยังไม่เคยลงเลย และตานี้ไม่ได้เก็บกอง ลองไม่ลงแล้วเก็บไว้ลงทีเดียวตอนน็อค (×2)
+        String holdTxt = null;
+        int holdD = -1;
+        if (phase == 0 && samples > 0 && bestI < 0 && laidNow && !myLaid0 && bc.darkSuit && rest.size() >= 2 && np >= need && after.length >= 3) {
+            List<Integer> hh = new ArrayList<>();
+            for (int c : after) hh.add(c);
+            int d = DummySim.discard(hh);
+            if (d >= 0 && d != SPETO_2C && d != SPETO_QS) {
+                hh.remove((Integer) d);
+                DummySim.Ctx hc = bc.copy();
+                hc.myPts0 -= meldPts + layPts;
+                hc.myLaid = false;
+                hc.mySuits = mem != null ? mem.mySuits() : 0;
+                hc.holdDark = true;
+                hc.pickProb = mem != null ? mem.pickProb(d) : 0.8;
+                double ev = 0, wn = 0;
+                for (int sIt = 0; sIt < samples; sIt++) {
+                    double r = DummySim.rollout(hh, d, pool, np, table, hc, rnd);
+                    ev += r;
+                    wn += r > 0 ? 1 : r == 0 ? 0.5 : 0;
+                }
+                ev /= samples;
+                wn /= samples;
+                double holdS = -(ev + WIN_K * wn);
+                for (int i = 0; i < rest.size(); i++) if (rest.get(i) == d) holdS += heur[i] * W[14];
+                if (holdS + 5 < bestS) {
+                    TLS.get()[3] = 1;
+                    holdD = d;
+                    bestD = d;
+                    bestWin = wn;
+                    why = "";
+                    holdTxt = "② ยังไม่ลง เก็บชุดไว้ลุ้นน็อคมืด ×2 (โอกาสชนะ " + Math.round(wn * 100) + "%)";
+                }
+            }
+        }
+        if (holdTxt != null) {
+            // ตัดขั้น ②③ เดิมออก
+            String t = sb.toString();
+            int cut = t.indexOf(" · ②");
+            if (cut < 0) cut = t.indexOf(" · ③");
+            if (cut >= 0) { sb.setLength(0); sb.append(t, 0, cut); }
+            sb.append(" · ").append(holdTxt);
+            rest.clear();
+            for (int c : after) rest.add(c);
         }
         TLS.get()[2] = bestD;
         sb.append(" · ④ ทิ้ง ").append(n(bestD));
         if (!why.isEmpty()) sb.append(" (ระวัง: ").append(why).append(")");
+        double showWin = bestWin >= 0 ? bestWin : pickWin;
+        if (showWin >= 0) sb.append(" · โอกาสชนะตานี้ ~").append(Math.round(showWin * 100)).append("%");
+        if (holdD < 0) {
+            // ใบอื่นที่ดีรองลงมา (เทียบโอกาสชนะ)
+            StringBuilder alt = new StringBuilder();
+            Integer[] ord2 = new Integer[cands];
+            for (int i = 0; i < cands; i++) ord2[i] = i;
+            java.util.Arrays.sort(ord2, (a, b) -> Double.compare(scs[a], scs[b]));
+            int shown = 0;
+            for (int oi : ord2) {
+                int c = rest.get(order[oi]);
+                if (c == bestD || !simd[oi] || shown >= 2) continue;
+                alt.append(shown == 0 ? "" : ", ").append(n(c)).append(" ").append(Math.round(winP[oi] * 100)).append("%");
+                shown++;
+            }
+            if (shown > 0) sb.append(" · ใบอื่น: ").append(alt);
+        }
+        if (mem != null) {
+            int lead = (int) Math.round(bc.myPts0 - bc.botPts0);
+            if (holdD >= 0) lead -= meldPts + layPts;
+            sb.append(" · แต้มที่ลงแล้ว ").append(lead >= 0 ? "นำ " : "ตาม ").append(Math.abs(lead));
+        }
         if (mem != null && mem.deck >= 0) sb.append(" · กองจั่วเหลือ ").append(mem.deck).append(late ? " รีบทิ้งใบแต้มสูง" : "");
         int restPts = 0;
         for (int c : rest) if (c != bestD) restPts += dummyValue(c);

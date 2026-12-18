@@ -418,7 +418,8 @@ public class CaptureService extends Service {
         if (img == null) return;
         PokerVision.Read r;
         float[] frame = null;
-        int deckNow = -1, buttons = 0;
+        int deckNow = -1, buttons = 0, headC = -1;
+        int[] botCards = null;
         try {
             Image.Plane plane = img.getPlanes()[0];
             final ByteBuffer buf = plane.getBuffer();
@@ -443,8 +444,25 @@ public class CaptureService extends Service {
             }
             r = pv.read(P, L, T, FW, FH);
             if (sp.getInt("mode", 0) == 7) {
-                deckNow = pv.readDeck(P, L, T, FW, FH);
+                // ไพ่หลังสีแดงมีตัวเลข: ใบใหญ่ = กองจั่ว ใบเล็ก (เล็กกว่ามุมตัวเลขไพ่บนโต๊ะ) = จำนวนไพ่ในมือบอท
+                java.util.List<int[]> backs = pv.readBacks(P, L, T, FW, FH);
+                float[] hs = new float[r.board.isEmpty() ? r.all.size() : r.board.size()];
+                for (int i = 0; i < hs.length; i++) hs[i] = (r.board.isEmpty() ? r.all : r.board).get(i).h;
+                java.util.Arrays.sort(hs);
+                float ch = hs.length > 0 ? hs[hs.length / 2] : 0;
+                int bigA = 0;
+                java.util.List<int[]> small = new java.util.ArrayList<>();
+                for (int[] b : backs) {
+                    if (ch > 0 && b[3] < ch) small.add(b);
+                    else if (b[2] * b[3] > bigA) { bigA = b[2] * b[3]; deckNow = b[4]; }
+                }
+                if (!small.isEmpty()) {
+                    java.util.Collections.sort(small, (a, b) -> a[0] - b[0]);
+                    botCards = new int[small.size()];
+                    for (int i = 0; i < botCards.length; i++) botCards[i] = small.get(i)[4];
+                }
                 buttons = PokerVision.countButtons(P, L, T, FW, FH);
+                headC = PokerVision.headCard(P, r.board);
             }
         } finally {
             img.close();
@@ -464,9 +482,10 @@ public class CaptureService extends Service {
         for (PokerVision.Card c : r.hand) sg.append(c.card()).append(',');
         sg.append('|');
         for (PokerVision.Card c : r.board) sg.append(c.card()).append(',');
-        sg.append('|').append(deckNow).append('|').append(buttons >= 2);
+        sg.append('|').append(deckNow).append('|').append(buttons >= 2).append('|').append(java.util.Arrays.toString(botCards)).append('|').append(headC);
         final String sig = sg.toString();
-        final int deck = deckNow, phase = buttons >= 2 ? 1 : 0;
+        final int deck = deckNow, phase = buttons >= 2 ? 1 : 0, headSeen = headC;
+        final int[] botsSeen = botCards;
         final float[] fr = frame;
         final java.util.List<int[]> ar = r.areas;
         boolean stable = sig.equals(pkPrev);   // ต้องเห็นเหมือนเดิม 2 ภาพติดกัน (กันภาพตอนแจกไพ่/แอนิเมชัน)
@@ -504,12 +523,20 @@ public class CaptureService extends Service {
             final long g = ++pkGen;
             exec.submit(() -> {
                 if (gmode == 7) {
+                    dummyMem.botCards = botsSeen;
+                    dummyMem.darkSuit = sp.getBoolean("dmDark", true);
+                    if (headSeen >= 0) {   // ป้าย 50 สีฟ้า: อยู่ในกองทิ้ง = หัวยังอยู่ อยู่ที่อื่น = มีคนเก็บไปแล้ว
+                        boolean inPile = false;
+                        for (int c : pile) if (c == headSeen) inPile = true;
+                        dummyMem.headCard = headSeen;
+                        dummyMem.headGone = !inPile;
+                    }
                     dummyMem.update(mh, pile, table, deck);   // จำเกมทั้งเกม
                     if (dummyMem.dirty) saveDummyMem();
                 }
                 String text = gmode == 6
                         ? CardGames.kangAdvice(mh, pile.length > 0 ? pile[pile.length - 1] : -1, seenAll, opp, new java.util.Random())
-                        : CardGames.dummyAdvice(mh, pile, table, true, dummyMem, opp + 1, phase);
+                        : CardGames.dummyAdvice(mh, pile, table, true, dummyMem, botsSeen != null ? botsSeen.length + 1 : opp + 1, phase);
                 if (g != pkGen) return;
                 pkBanner = text;
                 ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));

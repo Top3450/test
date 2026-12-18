@@ -14,6 +14,22 @@ public final class DummyMemory {
     /** นิสัยบอท (จำข้ามเกม): เลขแต่ละเลขที่เราทิ้งให้ กี่ครั้ง บอทเก็บไปกี่ครั้ง */
     public final int[] offered = new int[13], picked = new int[13];
     public boolean dirty;
+    /** ใบที่เราทิ้งแล้วบอทถัดไปไม่เก็บ = บอทไม่มีคู่กับใบนี้ */
+    public final boolean[] passed = new boolean[52];
+    /** ไพ่ที่เราลง/ฝากเองในเกมนี้ (ดูจากไพ่ที่หายจากมือเราไปอยู่บนโต๊ะ) */
+    public final boolean[] mine = new boolean[52];
+    private final boolean[] lastTable = new boolean[52];
+    private int lastMine = -1;
+    private boolean first = true;
+    /** เห็นเกมนี้ตั้งแต่ต้น (รู้แน่ว่าเราลงอะไรไปแล้วบ้าง) */
+    public boolean watchedStart;
+    /** หัว: ใบแรกของกองทิ้ง และหัวถูกเก็บไปแล้วหรือยัง (จากป้าย 50 สีฟ้าบนจอ หรือจากที่จำไว้) */
+    public int headCard = -1;
+    public boolean headGone;
+    /** จำนวนไพ่ในมือบอทแต่ละตัว (อ่านจากไพ่หลังเล็กข้างจอ) null = มองไม่เห็น */
+    public int[] botCards;
+    /** กติกา น็อคมืด / น็อคสี (คูณ 2) */
+    public boolean darkSuit = true;
 
     /** โอกาสที่บอทจะเก็บใบเลขนี้ถ้าเก็บได้ (เริ่มที่ 0.8 แล้วปรับตามที่เห็นจริง) */
     public double pickProb(int card) {
@@ -23,6 +39,7 @@ public final class DummyMemory {
 
     /** ไพ่ในมือบอทรวมกัน = 52 − กองจั่ว − บนโต๊ะ/กองทิ้ง − มือเรา (-1 = ไม่รู้กองจั่ว) */
     public int oppTotal(int[] hand, int[] pile, java.util.List<int[]> melds) {
+        if (botCards != null) { int t = 0; for (int b : botCards) t += b; return t; }
         if (deck < 0) return -1;
         int t = pile.length;
         for (int[] m : melds) t += m.length;
@@ -46,6 +63,13 @@ public final class DummyMemory {
     }
 
     public void reset() {
+        java.util.Arrays.fill(passed, false);
+        java.util.Arrays.fill(mine, false);
+        java.util.Arrays.fill(lastTable, false);
+        lastMine = -1;
+        watchedStart = true;
+        headCard = -1;
+        headGone = false;
         java.util.Arrays.fill(seen, false);
         java.util.Arrays.fill(oppPicked, false);
         java.util.Arrays.fill(oppDiscard, false);
@@ -62,13 +86,25 @@ public final class DummyMemory {
         boolean fresh = (deckNow >= 0 && lastDeck >= 0 && deckNow > lastDeck + 4)
                 || (tableCards <= 1 && hand.length >= 7 && lastHand.length > 0 && lastHand.length <= 3);
         if (fresh) reset();
+        if (first) { first = false; watchedStart = melds.isEmpty(); }
         if (deckNow >= 0) { deck = deckNow; lastDeck = deckNow; }
+        // หัว = ใบแรกของกองทิ้งตอนต้นเกม พอหายจากกอง = มีคนเก็บไปแล้ว
+        if (headCard < 0 && melds.isEmpty() && pile.length >= 1 && watchedStart) headCard = pile[0];
+        if (headCard >= 0 && !has(pile, headCard)) headGone = true;
+        // ไพ่ที่เพิ่งขึ้นโต๊ะ: ถ้ามีใบจากมือเราไปด้วย = เราลง (รวมใบที่เก็บจากกอง)
+        boolean[] onT = new boolean[52];
+        for (int[] m : melds) for (int c : m) onT[c] = true;
+        boolean fromMe = false;
+        for (int c : lastHand) if (onT[c] && !lastTable[c] && !has(hand, c)) fromMe = true;
+        if (fromMe) for (int c = 0; c < 52; c++) if (onT[c] && !lastTable[c]) mine[c] = true;
+        System.arraycopy(onT, 0, lastTable, 0, 52);
         for (int c : pile) seen[c] = true;
         for (int[] m : melds) for (int c : m) seen[c] = true;
         // กองทิ้งหดจากท้าย = มีคนเก็บ: ถ้าไม่ได้เข้ามือเรา = บอทเก็บ
         if (pile.length < lastPile.length) {
             boolean prefix = true;
             for (int i = 0; i < pile.length; i++) if (pile[i] != lastPile[i]) { prefix = false; break; }
+            lastMine = -1;
             if (prefix && !has(hand, lastPile[pile.length])) {
                 for (int i = pile.length; i < lastPile.length; i++) if (!has(hand, lastPile[i])) oppPicked[lastPile[i]] = true;
                 picked[lastPile[pile.length] >> 2]++;   // ใบที่บอทเลือกเก็บ (ใบล่างสุดที่หายไป)
@@ -81,12 +117,73 @@ public final class DummyMemory {
             for (int i = 0; i < lastPile.length; i++) if (pile[i] != lastPile[i]) { prefix = false; break; }
             if (prefix)
                 for (int i = lastPile.length; i < pile.length; i++) {
-                    if (!has(lastHand, pile[i])) oppDiscard[pile[i]] = true;
-                    else { offered[pile[i] >> 2]++; dirty = true; }   // เราทิ้งให้บอทเลือก
+                    if (!has(lastHand, pile[i])) {
+                        oppDiscard[pile[i]] = true;
+                        // ใบที่เราทิ้งล่าสุดยังอยู่ใต้ใบนี้ = บอทไม่เก็บ
+                        if (lastMine >= 0 && i > 0 && pile[i - 1] == lastMine) passed[lastMine] = true;
+                        lastMine = -1;
+                    } else { offered[pile[i] >> 2]++; dirty = true; lastMine = pile[i]; }   // เราทิ้งให้บอทเลือก
                 }
         }
         lastPile = pile.clone();
         lastHand = hand.clone();
+    }
+
+    /** แต้มที่เราลงไปแล้วในเกมนี้ (รวมสเปโต +50 หัว +50) */
+    public int myPoints() {
+        int p = 0;
+        for (int c = 0; c < 52; c++) if (mine[c]) p += CardGames.dummyValue(c) + (c == CardGames.SPETO_2C || c == CardGames.SPETO_QS ? 50 : 0);
+        if (headCard >= 0 && mine[headCard]) p += 50;
+        return p;
+    }
+
+    /** แต้มที่บอทลงไปแล้วรวมกัน */
+    public int othersPoints(java.util.List<int[]> melds) {
+        int p = 0;
+        for (int[] m : melds) for (int c : m) if (!mine[c]) p += CardGames.dummyValue(c) + (c == CardGames.SPETO_2C || c == CardGames.SPETO_QS ? 50 : 0);
+        if (headCard >= 0 && headGone && !mine[headCard]) p += 50;
+        return p;
+    }
+
+    /** ดอกของไพ่ที่เราลงไปแล้ว (bit ต่อดอก) */
+    public int mySuits() {
+        int m = 0;
+        for (int c = 0; c < 52; c++) if (mine[c]) m |= 1 << (c & 3);
+        return m;
+    }
+
+    public boolean myLaidAny() {
+        if (!watchedStart) return true;   // ไม่ได้ดูตั้งแต่ต้น: ถือว่าลงไปแล้ว (ไม่ลุ้นน็อคมืด)
+        for (boolean b : mine) if (b) return true;
+        return false;
+    }
+
+    /**
+     * เดาไพ่ในมือบอท: น้ำหนักต่อใบ (1 = ปกติ) จากสิ่งที่บอททำ
+     * บอททิ้งเลขไหน = ไม่มีคู่เลขนั้น · ไม่เก็บใบที่เราทิ้ง = ไม่มีคู่ใบนั้น · ใบที่ฝากบนโต๊ะได้ = บอทน่าจะฝากไปแล้ว
+     * บอทเก็บใบไหน = สะสมใบแถวนั้น
+     */
+    public double[] inferWeights(java.util.List<int[]> melds) {
+        double[] w = new double[52];
+        for (int c = 0; c < 52; c++) {
+            double x = 1;
+            for (int o = 0; o < 52; o++) {
+                if (o == c) continue;
+                boolean sameR = (o >> 2) == (c >> 2), sameS = (o & 3) == (c & 3);
+                int d = sameS ? Math.abs(sq(o) - sq(c)) : 99;
+                if (oppDiscard[o]) { if (sameR) x *= 0.55; else if (d == 1) x *= 0.75; else if (d == 2) x *= 0.9; }
+                if (passed[o]) { if (sameR) x *= 0.7; else if (d == 1) x *= 0.8; else if (d == 2) x *= 0.9; }
+                if (oppPicked[o] && (sameR || d <= 2)) x *= 1.3;
+            }
+            for (int[] m : melds) if (CardGames.canLayPublic(c, m)) { x *= 0.6; break; }
+            w[c] = Math.max(0.15, Math.min(3, x));
+        }
+        return w;
+    }
+
+    private static int sq(int c) {
+        int r = c >> 2;
+        return r == 12 ? 0 : r + 1;
     }
 
     public int unseenCount(int[] hand) {
