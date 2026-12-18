@@ -454,6 +454,10 @@ public final class CardGames {
         return q == lo - 1 || q == hi + 1;
     }
 
+    public static boolean canLayPublic(int c, int[] m) {
+        return canLay(c, m);
+    }
+
     private static int[] plus(int[] m, int c) {
         int[] o = java.util.Arrays.copyOf(m, m.length + 1);
         o[m.length] = c;
@@ -475,7 +479,7 @@ public final class CardGames {
      * เป้าหมาย: แต้มลง+ฝากมากสุด, ไพ่ค้างมือแต้มน้อยสุด, น็อคให้เร็ว, ไม่ทิ้งให้โดนปรับ
      */
     public static String dummyAdvice(int[] hand, int[] pile, List<int[]> table, boolean headInPile) {
-        return dummyAdvice(hand, pile, table, headInPile, null, 2);
+        return dummyAdvice(hand, pile, table, headInPile, null, 2, 1);
     }
 
     /** จำนวนใบที่ยังไม่เห็นที่ทำให้ a กับ b เป็นชุดได้ (0 = ใบที่ต้องการออกไปหมดแล้ว รอไปก็ไม่มีประโยชน์) */
@@ -523,7 +527,8 @@ public final class CardGames {
         return false;
     }
 
-    public static String dummyAdvice(int[] hand, int[] pile, List<int[]> table, boolean headInPile, DummyMemory mem, int players) {
+    /** phase: 1 = ยังไม่จั่ว (เห็นปุ่มเก็บ/จั่ว), 0 = จั่วแล้วหรือรอตาบอท */
+    public static String dummyAdvice(int[] hand, int[] pile, List<int[]> table, boolean headInPile, DummyMemory mem, int players, int phase) {
         StringBuilder sb = new StringBuilder();
         int handPts = 0;
         for (int c : hand) handPts += dummyValue(c);
@@ -532,7 +537,7 @@ public final class CardGames {
         // 1) เก็บจากกอง: ใบที่ i (เอาใบที่ใหม่กว่ามาด้วย) ต้องลงเป็นชุดได้ทันที
         int bestGain = 0, bestI = -1;
         int[] bestRes = null, bestCards = null;
-        for (int i = 0; i < pile.length; i++) {
+        for (int i = 0; i < pile.length && phase == 1; i++) {
             int take = pile.length - i;
             if (hand.length + take > 14) continue;
             int[] all = new int[hand.length + take];
@@ -566,7 +571,13 @@ public final class CardGames {
             if (pile[bestI] == head) sb.append(" เกิดหัว +50");
             after = bestCards;
             afterRes = bestRes;
-        } else sb.append("① จั่วกอง (ไม่มีใบในกองที่ลงคู่กับไพ่ในมือได้)");
+        } else if (phase == 1) sb.append("① จั่วกอง (ไม่มีใบในกองที่ลงคู่กับไพ่ในมือได้)");
+        else sb.append("ตาเรา (จั่วแล้ว)");
+        // บอทใกล้น็อค: ไพ่ในมือบอทเฉลี่ยเหลือน้อย = เล่นป้องกัน
+        int oppT = mem != null ? mem.oppTotal(hand, pile, table) : -1;
+        double oppAvg = oppT >= 0 ? oppT / (double) Math.max(1, players - 1) : -1;
+        boolean defend = oppAvg >= 0 && oppAvg <= 3.0;
+        if (defend) sb.append(" · ⚠ บอทเหลือไพ่เฉลี่ย ").append(String.format(java.util.Locale.US, "%.1f", oppAvg)).append(" ใบ เล่นป้องกัน");
         // 2) ลงชุด
         List<Integer> melded = new ArrayList<>(), rest = new ArrayList<>();
         for (int k = 0; k < after.length; k++) ((afterRes[1] & (1 << k)) != 0 ? melded : rest).add(after[k]);
@@ -602,8 +613,12 @@ public final class CardGames {
         }
         if (!laid.isEmpty()) sb.append(" · ③ ฝาก ").append(names(laid)).append(" (+").append(layPts).append(")");
         // 4) น็อค หรือ ทิ้งใบที่ปลอดภัยที่สุด
+        if (rest.size() == 1 && phase == 0 && hand.length == 1) {
+            // ในมือใบเดียวและไม่มีปุ่ม = ตาบอทอยู่ (ถ้าจั่วแล้วต้องมีอย่างน้อย 2 ใบ)
+            return "รอตาบอท · ตาหน้า ถ้าใบที่จั่วมาลงหรือฝากได้ = น็อค! ทิ้ง " + n(rest.get(0)) + " (+50)";
+        }
         if (rest.size() == 1) {
-            if (bestI >= 0) sb.append(" · ④ น็อค! ทิ้ง ").append(n(rest.get(0))).append(" (+50)");
+            if (bestI >= 0 || phase == 0) sb.append(" · ④ น็อค! ทิ้ง ").append(n(rest.get(0))).append(" (+50)");
             else sb.append(" · ④ ถ้าใบที่จั่วมาลงหรือฝากได้ = น็อค! ทิ้ง ").append(n(rest.get(0))).append(" (+50) ถ้าไม่ได้ ทิ้งใบที่จั่วมา");
             return sb.toString();
         }
@@ -646,9 +661,10 @@ public final class CardGames {
         int[] pool = new int[52];
         int np = 0;
         for (int c = 0; c < 52; c++) if (!gone[c]) pool[np++] = c;
-        int draws = mem != null && mem.deck >= 0 ? Math.min(2, mem.deck / Math.max(1, players)) : 2;
-        int oppN = Math.min(Math.max(3, hand.length), 11);
-        int cands = Math.min(4, order.length), samples = rest.size() > 9 ? 60 : 100;
+        int opp = Math.max(1, players - 1);
+        int oppN = oppAvg >= 0 ? (int) Math.max(1, Math.round(oppAvg)) : Math.min(Math.max(3, hand.length), 11);
+        int deckLeft = mem != null && mem.deck >= 0 ? mem.deck : Math.max(0, np - opp * oppN);
+        int cands = Math.min(4, order.length), samples = 150;
         java.util.Random rnd = new java.util.Random(12345);
         int bestD = rest.get(order[0]);
         String why = whyAll[order[0]];
@@ -656,27 +672,17 @@ public final class CardGames {
         for (int oi = 0; oi < cands; oi++) {
             int idx = order[oi], c = rest.get(idx);
             double ev = 0, feed = 0;
-            if (np >= draws + oppN + 2 && heur[idx] < 150) {
-                int[] keep = new int[rest.size() - 1 + draws];
-                for (int sIt = 0; sIt < samples; sIt++) {
-                    for (int i = 0; i < draws + oppN; i++) {
-                        int j = i + rnd.nextInt(np - i);
-                        int t = pool[i];
-                        pool[i] = pool[j];
-                        pool[j] = t;
-                    }
-                    int k = 0;
-                    for (int o : rest) if (o != c) keep[k++] = o;
-                    for (int d = 0; d < draws; d++) keep[k++] = pool[d];
-                    ev += future(keep, ms);
-                    int[] opp = java.util.Arrays.copyOfRange(pool, draws, draws + oppN);
-                    if (oppUses(c, opp, oppN)) feed++;
-                }
+            if (np >= opp * oppN + 1 && heur[idx] < 150) {
+                // จำลองจนจบเกม: บอทเก็บ/ลง/ฝาก/น็อค ตามนิสัยที่จำไว้
+                List<Integer> keep = new ArrayList<>();
+                for (int o : rest) if (o != c) keep.add(o);
+                double pp = mem != null ? mem.pickProb(c) : 0.8;
+                for (int sIt = 0; sIt < samples; sIt++)
+                    ev += DummySim.rollout(keep, c, pool, np, opp, oppN, deckLeft, ms, pp, rnd);
                 ev /= samples;
-                feed /= samples;
             }
             // คะแนน = เสี่ยง/เสียของ − แต้มที่คาดว่าจะได้ + โอกาสที่บอทเก็บใบนี้ไปใช้
-            double sc = heur[idx] * 0.5 - ev + feed * (dummyValue(c) + 30);
+            double sc = heur[idx] * (defend ? 0.8 : 0.5) - ev;
             if (sc < bestS) { bestS = sc; bestD = c; why = whyAll[idx]; }
         }
         sb.append(" · ④ ทิ้ง ").append(n(bestD));

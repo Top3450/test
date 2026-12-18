@@ -452,6 +452,44 @@ public final class PokerVision {
         return val;
     }
 
+    /** ปุ่มเขียวใหญ่ (เช่น "เก็บ" กับ "จั่ว" ของดัมมี่) มีกี่ปุ่ม: 2 ปุ่มขึ้นไป = ตาเรา ยังไม่จั่ว */
+    public static int countButtons(BoardReader.Pixels P, int fl, int ft, int fw, int fh) {
+        final int st = 4;
+        int gw = fw / st, gh = fh / st;
+        boolean[] m = new boolean[gw * gh];
+        for (int gy = 0; gy < gh; gy++)
+            for (int gx = 0; gx < gw; gx++) {
+                int c = P.rgb(fl + gx * st + 2, ft + gy * st + 2), r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+                m[gy * gw + gx] = g >= 160 && r <= 190 && g - r >= 30 && g - b >= 80;
+            }
+        int[] lab = new int[gw * gh], stack = new int[gw * gh];
+        int nl = 0, n = 0;
+        for (int i = 0; i < m.length; i++) {
+            if (!m[i] || lab[i] != 0) continue;
+            nl++;
+            int sp = 0, cnt = 0, x0 = gw, y0 = gh, x1 = 0, y1 = 0;
+            stack[sp++] = i;
+            lab[i] = nl;
+            while (sp > 0) {
+                int c = stack[--sp];
+                cnt++;
+                int cx = c % gw, cy = c / gw;
+                if (cx < x0) x0 = cx;
+                if (cx > x1) x1 = cx;
+                if (cy < y0) y0 = cy;
+                if (cy > y1) y1 = cy;
+                if (cx > 0 && m[c - 1] && lab[c - 1] == 0) { lab[c - 1] = nl; stack[sp++] = c - 1; }
+                if (cx < gw - 1 && m[c + 1] && lab[c + 1] == 0) { lab[c + 1] = nl; stack[sp++] = c + 1; }
+                if (cy > 0 && m[c - gw] && lab[c - gw] == 0) { lab[c - gw] = nl; stack[sp++] = c - gw; }
+                if (cy < gh - 1 && m[c + gw] && lab[c + gw] == 0) { lab[c + gw] = nl; stack[sp++] = c + gw; }
+            }
+            int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+            float asp = bw / (float) bh;
+            if (bw >= gw * 0.08f && bh >= gh * 0.04f && asp >= 1.8f && asp <= 6f && cnt >= bw * bh * 0.5f) n++;
+        }
+        return n;
+    }
+
     /* ---------------- อ่านจอ ---------------- */
 
     private static int inkClass(int rgb) {

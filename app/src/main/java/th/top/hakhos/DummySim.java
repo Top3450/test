@@ -1,0 +1,197 @@
+package th.top.hakhos;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+
+/**
+ * จำลองดัมมี่จนจบเกม (เร็ว: จัดชุดแบบโลภ) ใช้เลือกใบทิ้ง
+ * บอทในการจำลอง: เก็บใบที่เราทิ้งถ้าลงคู่กับไพ่ในมือได้ (ตามนิสัยที่จำไว้), ลงชุด/ฝากทันที, ทิ้งใบแต้มสูงที่ไม่เข้าชุด
+ */
+public final class DummySim {
+    private DummySim() {
+    }
+
+    private static int v(int c) {
+        return CardGames.dummyValue(c);
+    }
+
+    private static int seq(int c) {
+        int r = c >> 2;
+        return r == 12 ? 0 : r + 1;
+    }
+
+    /** ลงชุดแบบโลภ (ตองก่อน แล้วเรียง) ลบไพ่ที่ลงออกจากมือ เพิ่มชุดลงโต๊ะ คืนแต้มที่ได้ */
+    static int meld(List<Integer> h, List<int[]> table) {
+        int pts = 0;
+        for (int r = 0; r < 13; r++) {
+            List<Integer> same = new ArrayList<>();
+            for (int c : h) if ((c >> 2) == r) same.add(c);
+            if (same.size() >= 3) {
+                int[] m = new int[same.size()];
+                for (int i = 0; i < m.length; i++) { m[i] = same.get(i); pts += v(m[i]); }
+                h.removeAll(same);
+                table.add(m);
+            }
+        }
+        for (int s = 0; s < 4; s++) {
+            int[] at = new int[14];
+            java.util.Arrays.fill(at, -1);
+            for (int c : h) if ((c & 3) == s) { at[seq(c)] = c; if (seq(c) == 0) at[13] = c; }
+            int q = 0;
+            while (q < 14) {
+                if (at[q] < 0) { q++; continue; }
+                int e = q;
+                while (e + 1 < 14 && at[e + 1] >= 0) e++;
+                if (e - q + 1 >= 3) {
+                    List<Integer> run = new ArrayList<>();
+                    for (int k = q; k <= e; k++) if (!run.contains(at[k])) run.add(at[k]);
+                    if (run.size() >= 3) {
+                        int[] m = new int[run.size()];
+                        for (int i = 0; i < m.length; i++) { m[i] = run.get(i); pts += v(m[i]); }
+                        h.removeAll(run);
+                        table.add(m);
+                    }
+                }
+                q = e + 1;
+            }
+        }
+        return pts;
+    }
+
+    static int lay(List<Integer> h, List<int[]> table) {
+        int pts = 0;
+        boolean ch = true;
+        while (ch) {
+            ch = false;
+            for (int i = 0; i < h.size(); i++) {
+                int c = h.get(i);
+                for (int j = 0; j < table.size(); j++) {
+                    if (!CardGames.canLayPublic(c, table.get(j))) continue;
+                    int[] m = table.get(j);
+                    int[] o = java.util.Arrays.copyOf(m, m.length + 1);
+                    o[m.length] = c;
+                    table.set(j, o);
+                    pts += v(c);
+                    h.remove(i--);
+                    ch = true;
+                    break;
+                }
+            }
+        }
+        return pts;
+    }
+
+    /** ใบนี้ใช้กับไพ่ในมือ 2 ใบเป็นชุดได้ไหม */
+    static boolean uses(int c, List<Integer> h) {
+        for (int i = 0; i < h.size(); i++)
+            for (int j = i + 1; j < h.size(); j++) {
+                int a = h.get(i), b = h.get(j);
+                if ((a >> 2) == (c >> 2) && (b >> 2) == (c >> 2)) return true;
+                if ((a & 3) == (c & 3) && (b & 3) == (c & 3)) {
+                    int[] q = {seq(a), seq(b), seq(c)};
+                    java.util.Arrays.sort(q);
+                    if (q[1] == q[0] + 1 && q[2] == q[1] + 1) return true;
+                    if (q[0] == 0) { int[] q2 = {13, q[1], q[2]}; java.util.Arrays.sort(q2); if (q2[1] == q2[0] + 1 && q2[2] == q2[1] + 1) return true; }
+                }
+            }
+        return false;
+    }
+
+    /** ทิ้งแบบบอท: ใบแต้มสูงที่ไม่มีคู่/ใบใกล้กัน ถ้าทุกใบมีคู่ ทิ้งใบแต้มสูงสุด */
+    static int discard(List<Integer> h) {
+        int best = -1, bv = -1;
+        for (int pass = 0; pass < 2 && best < 0; pass++)
+            for (int c : h) {
+                boolean partner = false;
+                if (pass == 0) for (int o : h) if (o != c && ((o >> 2) == (c >> 2) || ((o & 3) == (c & 3) && Math.abs(seq(o) - seq(c)) <= 2))) { partner = true; break; }
+                if (partner) continue;
+                int val = v(c) + (c == CardGames.SPETO_2C || c == CardGames.SPETO_QS ? -100 : 0);   // บอทไม่อยากทิ้งสเปโต
+                if (val > bv) { bv = val; best = c; }
+            }
+        return best;
+    }
+
+    private static int dead(List<Integer> h) {
+        int s = 0;
+        for (int c : h) s += v(c);
+        return s;
+    }
+
+    /**
+     * จำลอง 1 เกมต่อจากที่เราเพิ่งทิ้ง myDiscard
+     * คืน: แต้มเรา − แต้มบอทที่ดีที่สุด (รวมโบนัสน็อค และโง่)
+     */
+    public static double rollout(List<Integer> myHand, int myDiscard, int[] pool, int np, int opp, int oppSize, int deckLeft,
+                                 List<int[]> table0, double pickProb, Random rnd) {
+        // สุ่มมือบอทและกองจั่วจากไพ่ที่ยังไม่เห็น
+        for (int i = 0; i < np; i++) {
+            int j = i + rnd.nextInt(np - i);
+            int t = pool[i];
+            pool[i] = pool[j];
+            pool[j] = t;
+        }
+        int k = 0;
+        List<List<Integer>> bots = new ArrayList<>();
+        for (int o = 0; o < opp; o++) {
+            List<Integer> h = new ArrayList<>();
+            for (int i = 0; i < oppSize && k < np; i++) h.add(pool[k++]);
+            bots.add(h);
+        }
+        int deckEnd = Math.min(np, k + Math.max(0, deckLeft));
+        List<int[]> table = new ArrayList<>(table0);
+        List<Integer> me = new ArrayList<>(myHand);
+        int myPts = 0;
+        int[] botPts = new int[opp];
+        int top = myDiscard;   // ใบบนกองทิ้งตอนนี้
+        boolean fromMe = true;
+        for (int round = 0; round < 30; round++) {
+            for (int o = 0; o < opp; o++) {
+                List<Integer> h = bots.get(o);
+                if (top >= 0 && uses(top, h) && rnd.nextDouble() < pickProb) {
+                    h.add(top);
+                    botPts[o] += meld(h, table) + lay(h, table);
+                    if (h.isEmpty() || h.size() == 1) {   // น็อค
+                        botPts[o] += 50;
+                        if (fromMe) myPts -= 50;          // เราทิ้งให้บอทน็อค = โง่
+                        return myPts - dead(me) - best(botPts, bots, o);
+                    }
+                } else {
+                    if (k >= deckEnd) return myPts - dead(me) - best(botPts, bots, -1);
+                    h.add(pool[k++]);
+                    botPts[o] += meld(h, table) + lay(h, table);
+                }
+                if (h.size() <= 1) {
+                    if (h.size() == 1) h.clear();
+                    botPts[o] += 50;
+                    return myPts - dead(me) - best(botPts, bots, o);
+                }
+                top = discard(h);
+                h.remove((Integer) top);
+                fromMe = false;
+            }
+            // ตาเรา
+            if (top >= 0 && uses(top, me)) me.add(top);
+            else {
+                if (k >= deckEnd) break;
+                me.add(pool[k++]);
+            }
+            myPts += meld(me, table) + lay(me, table);
+            if (me.size() <= 1) {
+                me.clear();
+                myPts += 50;
+                return myPts - best(botPts, bots, -1);
+            }
+            top = discard(me);
+            me.remove((Integer) top);
+            fromMe = true;
+        }
+        return myPts - dead(me) - best(botPts, bots, -1);
+    }
+
+    private static double best(int[] pts, List<List<Integer>> bots, int knocker) {
+        double b = -1e9;
+        for (int o = 0; o < pts.length; o++) b = Math.max(b, pts[o] - (o == knocker ? 0 : dead(bots.get(o))));
+        return b;
+    }
+}

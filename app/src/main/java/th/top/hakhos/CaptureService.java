@@ -343,6 +343,28 @@ public class CaptureService extends Service {
     /* ---------------- โป๊กเกอร์ (เท็กซัสโฮลเด็ม) ---------------- */
     private boolean inPoker;
     private final DummyMemory dummyMem = new DummyMemory();
+    private boolean dummyLoaded;
+
+    /** นิสัยบอทที่จำไว้ข้ามเกม */
+    private void saveDummyMem() {
+        try (java.io.DataOutputStream o = new java.io.DataOutputStream(new java.io.FileOutputStream(new java.io.File(getFilesDir(), "dummy_bots.bin")))) {
+            dummyMem.save(o);
+        } catch (Throwable t) {
+            Log.e(TAG, "dummy save", t);
+        }
+    }
+
+    private void loadDummyMem() {
+        if (dummyLoaded) return;
+        dummyLoaded = true;
+        java.io.File f = new java.io.File(getFilesDir(), "dummy_bots.bin");
+        if (!f.exists()) return;
+        try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.FileInputStream(f))) {
+            dummyMem.load(in);
+        } catch (Throwable t) {
+            Log.e(TAG, "dummy load", t);
+        }
+    }
     private PokerVision pv;
     private String pkPrev = "", pkShown = "", pkBanner;
     private int pkMsg;
@@ -391,11 +413,12 @@ public class CaptureService extends Service {
     private void pokerTick() {
         if (calibrating || reader == null) return;
         if (pv == null) pv = buildPoker();
+        loadDummyMem();
         Image img = reader.acquireLatestImage();
         if (img == null) return;
         PokerVision.Read r;
         float[] frame = null;
-        int deckNow = -1;
+        int deckNow = -1, buttons = 0;
         try {
             Image.Plane plane = img.getPlanes()[0];
             final ByteBuffer buf = plane.getBuffer();
@@ -419,7 +442,10 @@ public class CaptureService extends Service {
                 frame = new float[]{L, T, FW, FH};
             }
             r = pv.read(P, L, T, FW, FH);
-            if (sp.getInt("mode", 0) == 7) deckNow = pv.readDeck(P, L, T, FW, FH);
+            if (sp.getInt("mode", 0) == 7) {
+                deckNow = pv.readDeck(P, L, T, FW, FH);
+                buttons = PokerVision.countButtons(P, L, T, FW, FH);
+            }
         } finally {
             img.close();
         }
@@ -438,9 +464,9 @@ public class CaptureService extends Service {
         for (PokerVision.Card c : r.hand) sg.append(c.card()).append(',');
         sg.append('|');
         for (PokerVision.Card c : r.board) sg.append(c.card()).append(',');
-        sg.append('|').append(deckNow);
+        sg.append('|').append(deckNow).append('|').append(buttons >= 2);
         final String sig = sg.toString();
-        final int deck = deckNow;
+        final int deck = deckNow, phase = buttons >= 2 ? 1 : 0;
         final float[] fr = frame;
         final java.util.List<int[]> ar = r.areas;
         boolean stable = sig.equals(pkPrev);   // ต้องเห็นเหมือนเดิม 2 ภาพติดกัน (กันภาพตอนแจกไพ่/แอนิเมชัน)
@@ -477,10 +503,13 @@ public class CaptureService extends Service {
             final int opp = Math.max(1, sp.getInt("pkOpp", 1));
             final long g = ++pkGen;
             exec.submit(() -> {
-                if (gmode == 7) dummyMem.update(mh, pile, table, deck);   // จำเกมทั้งเกม
+                if (gmode == 7) {
+                    dummyMem.update(mh, pile, table, deck);   // จำเกมทั้งเกม
+                    if (dummyMem.dirty) saveDummyMem();
+                }
                 String text = gmode == 6
                         ? CardGames.kangAdvice(mh, pile.length > 0 ? pile[pile.length - 1] : -1, seenAll, opp, new java.util.Random())
-                        : CardGames.dummyAdvice(mh, pile, table, true, dummyMem, opp + 1);
+                        : CardGames.dummyAdvice(mh, pile, table, true, dummyMem, opp + 1, phase);
                 if (g != pkGen) return;
                 pkBanner = text;
                 ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
