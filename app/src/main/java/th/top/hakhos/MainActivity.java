@@ -68,7 +68,9 @@ public class MainActivity extends Activity {
         root.addView(status);
 
         root.addView(label("เกม"));
-        root.addView(spinner(new String[]{"หมากฮอส", "หมากรุกไทย", "หมากรุกสากล", "สนุกเกอร์ / พูล"}, "mode", new int[]{0, 1, 2, 3}, 0));
+        root.addView(spinner(new String[]{"หมากฮอส", "หมากรุกไทย", "หมากรุกสากล", "สนุกเกอร์ / พูล", "โป๊กเกอร์ (เท็กซัสโฮลเด็ม)"}, "mode", new int[]{0, 1, 2, 3, 4}, 0));
+        root.addView(label("โป๊กเกอร์: คู่แข่งที่ยังอยู่ในมือ"));
+        root.addView(spinner(new String[]{"1 คน", "2 คน", "3 คน", "4 คน", "5 คน", "6 คน", "7 คน", "8 คน"}, "pkOpp", new int[]{1, 2, 3, 4, 5, 6, 7, 8}, 1));
         root.addView(label("สนุกเกอร์: แบบเส้น"));
         root.addView(spinner(new String[]{"เส้นตามไม้คิว (เรียลไทม์)", "แนะนำช็อตที่ลงง่ายสุด"}, "poolStyle", new int[]{0, 1}, 0));
         root.addView(label("สนุกเกอร์: ลูกเป้าหมาย (แบบแนะนำช็อต)"));

@@ -194,7 +194,9 @@ public class CaptureService extends Service {
             loadEg5();
         });
         bg.postDelayed(tick, 600);
-        if (sp.getInt("mode", 0) == 3) {
+        if (sp.getInt("mode", 0) == 4) {
+            post(null, "พร้อมแล้ว · เปิดโต๊ะโป๊กเกอร์ได้เลย (กดค้างปุ่มลอย = ลากกรอบหาไพ่)");
+        } else if (sp.getInt("mode", 0) == 3) {
             if (loadPool()) post(null, "พร้อมแล้ว · เปิดโต๊ะสนุกเกอร์ได้เลย");
             else autoFind(true, 900);
         } else if (loadCalib()) {
@@ -337,6 +339,151 @@ public class CaptureService extends Service {
     private int poolEmpty;
     private PoolVision.Aim lastAim;
     private long lastReframe;
+
+    /* ---------------- โป๊กเกอร์ (เท็กซัสโฮลเด็ม) ---------------- */
+    private boolean inPoker;
+    private PokerVision pv;
+    private String pkPrev = "", pkShown = "", pkBanner;
+    private int pkMsg;
+    private volatile long pkGen;
+
+    private PokerVision buildPoker() {
+        final android.graphics.Typeface[] tf = {
+                android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD),
+                android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.NORMAL),
+                android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD),
+                android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.NORMAL),
+                android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD),
+                android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD),
+                android.graphics.Typeface.create("sans-serif-black", android.graphics.Typeface.NORMAL)};
+        PokerVision v = new PokerVision();
+        final int W = 160, H = 120;
+        final android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(W, H, android.graphics.Bitmap.Config.ARGB_8888);
+        final int[] px = new int[W * H];
+        final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        p.setColor(0xFFFFFFFF);
+        p.setTextSize(64);
+        p.setTextAlign(android.graphics.Paint.Align.CENTER);
+        v.build((text, f, deg, wh) -> {
+            bm.eraseColor(0);
+            android.graphics.Canvas c = new android.graphics.Canvas(bm);
+            p.setTypeface(tf[f]);
+            c.rotate(deg, W / 2f, H / 2f);
+            android.graphics.Paint.FontMetrics fm = p.getFontMetrics();
+            c.drawText(text, W / 2f, H / 2f - (fm.ascent + fm.descent) / 2f, p);
+            bm.getPixels(px, 0, W, 0, 0, W, H);
+            boolean[] m = new boolean[W * H];
+            for (int i = 0; i < m.length; i++) m[i] = (px[i] >>> 24) >= 128;
+            wh[0] = W;
+            wh[1] = H;
+            return m;
+        }, tf.length);
+        return v;
+    }
+
+    private void pokerTick() {
+        if (calibrating || reader == null) return;
+        if (pv == null) pv = buildPoker();
+        Image img = reader.acquireLatestImage();
+        if (img == null) return;
+        PokerVision.Read r;
+        float[] frame = null;
+        try {
+            Image.Plane plane = img.getPlanes()[0];
+            final ByteBuffer buf = plane.getBuffer();
+            final int rs = plane.getRowStride(), ps = plane.getPixelStride();
+            final int w = img.getWidth(), h = img.getHeight();
+            BoardReader.Pixels P = (x, y) -> {
+                if (x < 0) x = 0;
+                if (y < 0) y = 0;
+                if (x >= w) x = w - 1;
+                if (y >= h) y = h - 1;
+                int o = y * rs + x * ps;
+                return ((buf.get(o) & 255) << 16) | ((buf.get(o + 1) & 255) << 8) | (buf.get(o + 2) & 255);
+            };
+            int L = 0, T = 0, FW = w, FH = h;
+            float fw = sp.getFloat(orient + "pk_w", 0);
+            if (fw > 0) {
+                L = Math.max(0, Math.round(sp.getFloat(orient + "pk_l", 0)));
+                T = Math.max(0, Math.round(sp.getFloat(orient + "pk_t", 0)));
+                FW = Math.min(w - L, Math.round(fw));
+                FH = Math.min(h - T, Math.round(sp.getFloat(orient + "pk_h", 0)));
+                frame = new float[]{L, T, FW, FH};
+            }
+            r = pv.read(P, L, T, FW, FH);
+        } finally {
+            img.close();
+        }
+        final float[][] boxes = new float[r.all.size()][];
+        final String[] labs = new String[r.all.size()];
+        for (int i = 0; i < boxes.length; i++) {
+            PokerVision.Card c = r.all.get(i);
+            boxes[i] = new float[]{c.x, c.y, c.w, c.h, c.hand ? 1 : 0};
+            labs[i] = PokerEval.name(c.card());
+        }
+        StringBuilder sg = new StringBuilder();
+        for (PokerVision.Card c : r.hand) sg.append(c.card()).append(',');
+        sg.append('|');
+        for (PokerVision.Card c : r.board) sg.append(c.card()).append(',');
+        final String sig = sg.toString();
+        final float[] fr = frame;
+        boolean stable = sig.equals(pkPrev);   // ต้องเห็นเหมือนเดิม 2 ภาพติดกัน (กันภาพตอนแจกไพ่/แอนิเมชัน)
+        pkPrev = sig;
+        if (!stable || sig.equals(pkShown)) {
+            final String b = pkBanner;
+            ui.post(() -> overlay.setPoker(fr, boxes, labs, b));
+            if (r.all.isEmpty() && ++pkMsg % 10 == 1) {
+                pkBanner = "ยังไม่เห็นไพ่หงาย (เห็นพื้นขาว " + r.whiteAreas + " จุด)";
+                pkShown = "";
+            }
+            return;
+        }
+        pkShown = sig;
+        if (r.hand.size() < 2) {
+            pkBanner = r.all.isEmpty() ? "ยังไม่เห็นไพ่หงาย" : "เห็นไพ่ " + r.all.size() + " ใบ แต่ยังไม่เห็นไพ่ในมือ 2 ใบ";
+            final String b = pkBanner;
+            ui.post(() -> overlay.setPoker(fr, boxes, labs, b));
+            return;
+        }
+        final int[] hand = {r.hand.get(0).card(), r.hand.get(1).card()};
+        final int[] board = new int[r.board.size()];
+        for (int i = 0; i < board.length; i++) board[i] = r.board.get(i).card();
+        final int opp = Math.max(1, sp.getInt("pkOpp", 1));
+        final long g = ++pkGen;
+        pkBanner = "กำลังคิด…";
+        ui.post(() -> overlay.setPoker(fr, boxes, labs, "กำลังคิด…"));
+        exec.submit(() -> {
+            double e = PokerEval.equity(hand, board, opp, 40000, new java.util.Random());
+            if (g != pkGen) return;
+            String text = pokerAdvice(hand, board, opp, e);
+            pkBanner = text;
+            ui.post(() -> overlay.setPoker(fr, boxes, labs, text));
+        });
+    }
+
+    private static String pokerAdvice(int[] hand, int[] board, int opp, double e) {
+        StringBuilder sb = new StringBuilder("มือ ");
+        sb.append(PokerEval.name(hand[0])).append(' ').append(PokerEval.name(hand[1]));
+        if (board.length > 0) {
+            sb.append(" · กลาง");
+            for (int c : board) sb.append(' ').append(PokerEval.name(c));
+            int[] all = new int[board.length + 2];
+            System.arraycopy(board, 0, all, 0, board.length);
+            all[board.length] = hand[0];
+            all[board.length + 1] = hand[1];
+            if (all.length >= 5) sb.append(" · ได้ ").append(PokerEval.handName(PokerEval.eval(all, all.length)));
+        }
+        double ratio = e * (opp + 1);   // เทียบส่วนแบ่งเฉลี่ยถ้าทุกคนเท่ากัน
+        String act = e >= 0.7 || ratio >= 2.0 ? "เพิ่มหนัก (2/3 ถึงเต็มกอง)"
+                : ratio >= 1.4 ? "เพิ่ม (ครึ่งกอง)"
+                : ratio >= 1.0 ? "ตาม / เช็ค" : "เช็คได้ก็เช็ค ถ้าต้องลงเงินให้หมอบ";
+        sb.append(" · ชนะ ").append(Math.round(e * 100)).append("% (คู่แข่ง ").append(opp).append(") → ").append(act);
+        if (e < 0.99) {
+            long lim = Math.round(100 * e / (1 - e));
+            sb.append(" · คุ้มตามถ้าต้องลง ≤ ").append(Math.min(lim, 999)).append("% ของกอง");
+        }
+        return sb.toString();
+    }
 
     private void poolTick() {
         try {
@@ -639,6 +786,13 @@ public class CaptureService extends Service {
 
     /** ซ่อนทุกอย่างที่วาดทับ รอภาพสะอาด แล้วหากรอบกระดานเอง */
     private void autoFind(boolean manualOnFail, long delay) {
+        if (sp.getInt("mode", 0) == 4) {
+            // โป๊กเกอร์: แตะ ⌖ = กลับไปหาไพ่ทั้งจอ
+            sp.edit().remove(orient + "pk_w").apply();
+            pkShown = "";
+            post(null, "หาไพ่ทั้งจอแล้ว · กดค้างปุ่มลอยถ้าจะลากกรอบเฉพาะส่วน");
+            return;
+        }
         if (autoBusy || calib != null) return;
         autoBusy = true;
         calibrating = true;
@@ -793,7 +947,9 @@ public class CaptureService extends Service {
             wm.updateViewLayout(overlay, lp(false));
         } catch (Throwable ignored) {
         }
-        if (sp.getInt("mode", 0) == 3) {
+        if (sp.getInt("mode", 0) == 4) {
+            pkShown = "";
+        } else if (sp.getInt("mode", 0) == 3) {
             if (loadPool()) savePool(pl, pt, pw, ph);
             else autoFind(true, 900);
         } else if (loadCalib()) {
@@ -827,6 +983,26 @@ public class CaptureService extends Service {
         gen++;
         engine.cancel = true;
         overlay.show(null, null);
+        if (sp.getInt("mode", 0) == 4) {
+            float fw = sp.getFloat(orient + "pk_w", 0), fh = sp.getFloat(orient + "pk_h", 0);
+            float w0 = fw > 0 ? fw : sw * 0.7f, h0 = fw > 0 ? fh : sh * 0.7f;
+            float l0 = fw > 0 ? sp.getFloat(orient + "pk_l", 0) : (sw - w0) / 2f, t0 = fw > 0 ? sp.getFloat(orient + "pk_t", 0) : (sh - h0) / 2f;
+            calib = new CalibView(this, l0, t0, w0, h0, true, (nl, nt, nw, nh) -> {
+                try {
+                    wm.removeView(calib);
+                } catch (Throwable ignored) {
+                }
+                calib = null;
+                sp.edit().putFloat(orient + "pk_l", nl).putFloat(orient + "pk_t", nt)
+                        .putFloat(orient + "pk_w", nw).putFloat(orient + "pk_h", nh).apply();
+                pkShown = "";
+                post(null, "บันทึกกรอบหาไพ่แล้ว · แตะปุ่มลอย = กลับไปหาทั้งจอ");
+                calibrating = false;
+            });
+            calib.hint = "ลากกรอบให้ครอบไพ่กลางและไพ่ในมือ";
+            wm.addView(calib, lp(true));
+            return;
+        }
         if (sp.getInt("mode", 0) == 3) {
             float w0 = poolCal ? pw : sw * 0.8f, h0 = poolCal ? ph : Math.min(sh * 0.8f, w0 / 2f);
             float l0 = poolCal ? pl : (sw - w0) / 2f, t0 = poolCal ? pt : (sh - h0) / 2f;
@@ -875,11 +1051,29 @@ public class CaptureService extends Service {
                 Log.e(TAG, "tick", t);
             }
             int md = sp.getInt("mode", 0);
-            if (running) bg.postDelayed(this, md == 3 ? 90 : md == 0 ? 100 : 250);   // สนุกเกอร์/หมากฮอส: อ่านถี่ แบบเรียลไทม์
+            if (running) bg.postDelayed(this, md == 3 ? 90 : md == 0 ? 100 : md == 4 ? 300 : 250);   // สนุกเกอร์/หมากฮอส: อ่านถี่ แบบเรียลไทม์
         }
     };
 
     private void doTick() {
+        if (sp.getInt("mode", 0) == 4) {
+            if (inPool) {
+                inPool = false;
+                ui.post(() -> overlay.clearPool());
+            }
+            inPoker = true;
+            try {
+                pokerTick();
+            } catch (Throwable t) {
+                Log.e(TAG, "poker", t);
+                post(null, "โป๊กเกอร์ผิดพลาด: " + t.getClass().getSimpleName());
+            }
+            return;
+        }
+        if (inPoker) {
+            inPoker = false;
+            ui.post(() -> overlay.clearPoker());
+        }
         if (sp.getInt("mode", 0) == 3) {
             inPool = true;
             poolTick();

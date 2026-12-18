@@ -24,6 +24,8 @@ public class CalibView extends View {
     private int mode = 0; // 0 ไม่มี, 1 ย้าย, 2 ปรับขนาด, 3 กดตกลง
     private float lx, ly;
     private final RectF ok = new RectF();
+    /** ข้อความบอกวิธีลากกรอบ (null = ใช้ของกระดาน/โต๊ะ) */
+    public String hint;
 
     public CalibView(Context c, float l, float t, float s, Done done) {
         this(c, l, t, s, s, false, done);
@@ -64,7 +66,7 @@ public class CalibView extends View {
                 cv.drawLine(l + i * c, t, l + i * c, t + h, grid);
                 cv.drawLine(l, t + i * c, l + w, t + i * c, grid);
             }
-        } else {
+        } else if (hint == null) {
             // จุดหลุม 6 จุด ช่วยเล็งกรอบให้ตรงขอบผ้า
             boolean horiz = w >= h;
             float[][] P = horiz ? new float[][]{{l, t}, {l + w / 2, t}, {l + w, t}, {l, t + h}, {l + w / 2, t + h}, {l + w, t + h}}
@@ -77,7 +79,7 @@ public class CalibView extends View {
         float W = getWidth();
         fill.setColor(0xDD1B1410);
         cv.drawRoundRect(new RectF(12f * dp, 40f * dp, W - 12f * dp, 112f * dp), 12f * dp, 12f * dp, fill);
-        cv.drawText(rect ? "ลากกรอบให้ทับพื้นผ้าโต๊ะพอดี (ขอบในของราง)" : "ลากกรอบให้ทับกระดาน 8x8 พอดี", W / 2f, 68f * dp, tp);
+        cv.drawText(hint != null ? hint : rect ? "ลากกรอบให้ทับพื้นผ้าโต๊ะพอดี (ขอบในของราง)" : "ลากกรอบให้ทับกระดาน 8x8 พอดี", W / 2f, 68f * dp, tp);
         cv.drawText("ลากจุดฟ้ามุมขวาล่างเพื่อปรับขนาด", W / 2f, 94f * dp, tp);
         ok.set(W / 2f - 90f * dp, getHeight() - 130f * dp, W / 2f + 90f * dp, getHeight() - 70f * dp);
         fill.setColor(0xFF2BD66B);

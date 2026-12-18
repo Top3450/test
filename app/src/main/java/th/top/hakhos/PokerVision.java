@@ -1,0 +1,608 @@
+package th.top.hakhos;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * หาไพ่หงายบนจอเองโดยไม่ต้องจำเกมก่อน: หาพื้นขาวของหน้าไพ่ แล้วอ่านมุมไพ่ (ตัวเลข + ดอกที่อยู่ใต้หรือข้างตัวเลข)
+ * ตัวเลขเทียบกับตัวอักษรหลายแบบที่วาดไว้ ดอกแยกด้วยสี (แดง/ดำ หรือ 4 สี) แล้วเทียบรูปทรง
+ */
+public final class PokerVision {
+    /** วาดข้อความเป็นภาพขาวดำ: คืน mask ขนาด wh[0] x wh[1] (true = หมึก) */
+    public interface Renderer {
+        boolean[] render(String text, int font, float deg, int[] wh);
+    }
+
+    public static final int GW = 14, GH = 20;
+    private static final String[] RANK_TXT = {"2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"};
+    private static final int BLACK = 1, RED = 2, BLUE = 3, GREEN = 4, OTHER = 5;
+
+    public static final class Card {
+        public int rank, suit;
+        public float x, y, w, h;          // กรอบมุมไพ่ (ตัวเลข + ดอก) พิกัดจอ
+        public float score;
+        public boolean hand;
+        float[] lf;          // ลักษณะตัวเลข (ไว้จำแบบอักษรของเกมนี้เมื่อมั่นใจ)
+        float la;
+        int lh;
+        boolean sure;
+
+        public int card() {
+            return rank * 4 + suit;
+        }
+    }
+
+    public static final class Read {
+        public final List<Card> hand = new ArrayList<>(), board = new ArrayList<>(), all = new ArrayList<>();
+        public int whiteAreas;
+    }
+
+    private static final class Tmpl {
+        int label, holes;
+        float[] f;
+        float aspect;
+    }
+
+    private final List<Tmpl> rankT = new ArrayList<>(), suitT = new ArrayList<>();
+    /** ตัวเลขที่จำจากเกมนี้เอง (อ่านมั่นใจมาก) ใช้คู่กับแม่แบบ ทำให้อ่านเกมนี้แม่นขึ้นเรื่อย ๆ */
+    private final List<Tmpl> learned = new ArrayList<>();
+    public float learnMax = 0f, learnMargin = 0.10f;   // ปิดไว้: ทดสอบแล้วไม่ช่วย
+    public boolean learnChanged;
+    public float rankMax = 0.40f, suitMax = 0.45f, totalMax = 0.60f;
+
+    public boolean ready() {
+        return !rankT.isEmpty();
+    }
+
+    /** สร้างแม่แบบ: ตัวเลขจาก renderer (หลายฟอนต์ หลายมุมเอียง) ดอกจากรูปทรงเรขาคณิต */
+    public void build(Renderer r, int fonts) {
+        float[] degs = {0, -8, 8, -15, 15};
+        int[] wh = new int[2];
+        for (int f = 0; f < fonts; f++)
+            for (float d : degs)
+                for (int k = 0; k < 13; k++) {
+                    boolean[] m = r.render(RANK_TXT[k], f, d, wh);
+                    Tmpl t = tmpl(k, m, wh[0], wh[1]);
+                    if (t != null) rankT.add(t);
+                }
+        for (int s = 0; s < 4; s++)
+            for (float d : degs) {
+                int n = 64;
+                boolean[] m = suitShape(s, d, n);
+                Tmpl t = tmpl(s, m, n, n);
+                if (t != null) suitT.add(t);
+            }
+    }
+
+    private static Tmpl tmpl(int label, boolean[] m, int w, int h) {
+        int x0 = w, y0 = h, x1 = -1, y1 = -1;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (m[y * w + x]) {
+                    if (x < x0) x0 = x;
+                    if (x > x1) x1 = x;
+                    if (y < y0) y0 = y;
+                    if (y > y1) y1 = y;
+                }
+        if (x1 < 0) return null;
+        Tmpl t = new Tmpl();
+        t.label = label;
+        t.f = grid(m, w, x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+        t.aspect = (x1 - x0 + 1) / (float) (y1 - y0 + 1);
+        int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+        boolean[] c = new boolean[bw * bh];
+        for (int y = 0; y < bh; y++) for (int x = 0; x < bw; x++) c[y * bw + x] = m[(y0 + y) * w + x0 + x];
+        t.holes = holes(c, bw, bh);
+        return t;
+    }
+
+    /** จำนวนรูในตัวอักษร (0, 6, 8, 9, A, Q มีรู) ไม่นับรูเล็กมาก */
+    static int holes(boolean[] m, int w, int h) {
+        int[] lab = new int[w * h];
+        int[] st = new int[w * h];
+        int minArea = Math.max(2, w * h / 60), n = 0, id = 0;
+        for (int i = 0; i < m.length; i++) {
+            if (m[i] || lab[i] != 0) continue;
+            id++;
+            int sp = 0, cnt = 0;
+            boolean border = false;
+            st[sp++] = i;
+            lab[i] = id;
+            while (sp > 0) {
+                int c = st[--sp];
+                cnt++;
+                int x = c % w, y = c / w;
+                if (x == 0 || y == 0 || x == w - 1 || y == h - 1) border = true;
+                if (x > 0 && !m[c - 1] && lab[c - 1] == 0) { lab[c - 1] = id; st[sp++] = c - 1; }
+                if (x < w - 1 && !m[c + 1] && lab[c + 1] == 0) { lab[c + 1] = id; st[sp++] = c + 1; }
+                if (y > 0 && !m[c - w] && lab[c - w] == 0) { lab[c - w] = id; st[sp++] = c - w; }
+                if (y < h - 1 && !m[c + w] && lab[c + w] == 0) { lab[c + w] = id; st[sp++] = c + w; }
+            }
+            if (!border && cnt >= minArea) n++;
+        }
+        return n;
+    }
+
+    /** ย่อ mask ในกรอบ (bx,by,bw,bh) เป็นตาราง GW x GH แบบเฉลี่ยพื้นที่ */
+    private static float[] grid(boolean[] m, int stride, int bx, int by, int bw, int bh) {
+        float[] g = new float[GW * GH];
+        float[] cnt = new float[GW * GH];
+        for (int y = 0; y < bh; y++) {
+            int gy = Math.min(GH - 1, y * GH / bh);
+            for (int x = 0; x < bw; x++) {
+                int gx = Math.min(GW - 1, x * GW / bw);
+                cnt[gy * GW + gx]++;
+                if (m[(by + y) * stride + bx + x]) g[gy * GW + gx]++;
+            }
+        }
+        for (int i = 0; i < g.length; i++) g[i] = cnt[i] > 0 ? g[i] / cnt[i] : 0;
+        if (!BLUR) return g;
+        // เบลอเล็กน้อย: ความหนาเส้น/ตำแหน่งที่ต่างกันนิดหน่อยระหว่างฟอนต์ไม่ทำให้ห่างกันมาก
+        float[] o = new float[g.length];
+        for (int y = 0; y < GH; y++)
+            for (int x = 0; x < GW; x++) {
+                float sum = 0, wsum = 0;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int nx = x + dx, ny = y + dy;
+                        if (nx < 0 || ny < 0 || nx >= GW || ny >= GH) continue;
+                        float wt = (dx == 0 && dy == 0) ? 2f : 1f;
+                        sum += g[ny * GW + nx] * wt;
+                        wsum += wt;
+                    }
+                o[y * GW + x] = sum / wsum;
+            }
+        return o;
+    }
+
+    public static boolean BLUR = true;
+    public static List<String> DBG;
+
+    private static float dist(float[] a, float aspA, int holes, Tmpl t) {
+        float s = 0;
+        for (int i = 0; i < a.length; i++) s += Math.abs(a[i] - t.f[i]);
+        return s / a.length + 0.25f * Math.abs((float) Math.log(aspA / t.aspect)) + 0.12f * Math.abs(holes - t.holes);
+    }
+
+    /** รูปดอก: 0♠ 1♥ 2♦ 3♣ ในตาราง n x n หมุน deg องศา */
+    public static boolean[] suitShape(int s, float deg, int n) {
+        boolean[] m = new boolean[n * n];
+        double a = Math.toRadians(-deg), ca = Math.cos(a), sa = Math.sin(a);
+        for (int py = 0; py < n; py++)
+            for (int px = 0; px < n; px++) {
+                double u = (px + 0.5) / n * 2.4 - 1.2, v = (py + 0.5) / n * 2.4 - 1.2;
+                double x = u * ca - v * sa, y = u * sa + v * ca;
+                m[py * n + px] = inSuit(s, x, y);
+            }
+        return m;
+    }
+
+    private static boolean inCircle(double x, double y, double cx, double cy, double r) {
+        return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r;
+    }
+
+    private static boolean inSuit(int s, double x, double y) {
+        switch (s) {
+            case 2:   // ข้าวหลามตัด
+                return Math.abs(x) / 0.75 + Math.abs(y) <= 1;
+            case 1:   // หัวใจ: ปลายแหลมด้านล่าง
+                if (inCircle(x, y, -0.45, -0.38, 0.5) || inCircle(x, y, 0.45, -0.38, 0.5)) return true;
+                return y >= -0.38 && y <= 1 && Math.abs(x) <= 0.93 * (1 - y) / 1.38;
+            case 0:   // โพดำ: ปลายแหลมด้านบน + ก้าน
+                if (inCircle(x, y, -0.45, 0.12, 0.47) || inCircle(x, y, 0.45, 0.12, 0.47)) return true;
+                if (y >= -1 && y <= 0.12 && Math.abs(x) <= 0.92 * (y + 1) / 1.12) return true;
+                return y >= 0.3 && y <= 1 && Math.abs(x) <= 0.09 + 0.26 * (y - 0.3) / 0.7;
+            default:  // ดอกจิก: 3 วงกลม + ก้าน
+                if (inCircle(x, y, 0, -0.5, 0.42) || inCircle(x, y, -0.5, 0.12, 0.42) || inCircle(x, y, 0.5, 0.12, 0.42)
+                        || inCircle(x, y, 0, -0.05, 0.25)) return true;
+                return y >= 0.2 && y <= 1 && Math.abs(x) <= 0.08 + 0.27 * (y - 0.2) / 0.8;
+        }
+    }
+
+    private void learn(Card c) {
+        int n = 0;
+        for (Tmpl t : learned) {
+            if (t.label != c.rank) continue;
+            n++;
+            if (dist(c.lf, c.la, c.lh, t) < 0.06f) return;   // มีแบบนี้แล้ว
+        }
+        if (n >= 6) return;
+        Tmpl t = new Tmpl();
+        t.label = c.rank;
+        t.f = c.lf;
+        t.aspect = c.la;
+        t.holes = c.lh;
+        learned.add(t);
+        learnChanged = true;
+    }
+
+    public int learnedCount() {
+        return learned.size();
+    }
+
+    public void clearLearned() {
+        learned.clear();
+        learnChanged = true;
+    }
+
+    public void save(java.io.DataOutputStream o) throws java.io.IOException {
+        o.writeInt(learned.size());
+        for (Tmpl t : learned) {
+            o.writeByte(t.label);
+            o.writeByte(t.holes);
+            o.writeFloat(t.aspect);
+            for (float v : t.f) o.writeByte(Math.round(v * 255) - 128);
+        }
+    }
+
+    public void load(java.io.DataInputStream in) throws java.io.IOException {
+        learned.clear();
+        int n = in.readInt();
+        for (int i = 0; i < n; i++) {
+            Tmpl t = new Tmpl();
+            t.label = in.readByte();
+            t.holes = in.readByte();
+            t.aspect = in.readFloat();
+            t.f = new float[GW * GH];
+            for (int j = 0; j < t.f.length; j++) t.f[j] = (in.readByte() + 128) / 255f;
+            learned.add(t);
+        }
+    }
+
+    /* ---------------- อ่านจอ ---------------- */
+
+    private static int inkClass(int rgb) {
+        int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
+        int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b));
+        if (mx - mn < 60) return (r * 3 + g * 6 + b) / 10 < 125 ? BLACK : 0;
+        if (r > g + 50 && r > b + 50) return RED;
+        if (b > r + 40 && b > g + 15) return BLUE;
+        if (g > r + 30 && g > b + 15) return GREEN;
+        return mn > 190 ? 0 : OTHER;
+    }
+
+    private static boolean white(int rgb) {
+        int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
+        int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b));
+        return mn >= 170 && mx - mn <= 45;
+    }
+
+    private static final class Blob {
+        int cls, x0, y0, x1, y1, n, id, id2 = -1;
+        boolean paired;
+        Blob pa, pb;
+
+        int w() { return x1 - x0 + 1; }
+
+        int h() { return y1 - y0 + 1; }
+
+        float cx() { return (x0 + x1) / 2f; }
+    }
+
+    public Read read(BoardReader.Pixels P, int fl, int ft, int fw, int fh) {
+        Read out = new Read();
+        if (!ready() || fw < 40 || fh < 40) return out;
+        final int st = 3;
+        int gw = fw / st, gh = fh / st;
+        boolean[] wm = new boolean[gw * gh];
+        for (int gy = 0; gy < gh; gy++)
+            for (int gx = 0; gx < gw; gx++) wm[gy * gw + gx] = white(P.rgb(fl + gx * st + 1, ft + gy * st + 1));
+        // กลุ่มพื้นขาว (หน้าไพ่ ใบเดียวหรือหลายใบซ้อนกัน)
+        int[] lab = new int[gw * gh];
+        int[] stack = new int[gw * gh];
+        int nl = 0;
+        List<int[]> areas = new ArrayList<>();
+        for (int i = 0; i < wm.length; i++) {
+            if (!wm[i] || lab[i] != 0) continue;
+            nl++;
+            int sp = 0, cnt = 0, x0 = gw, y0 = gh, x1 = 0, y1 = 0;
+            stack[sp++] = i;
+            lab[i] = nl;
+            while (sp > 0) {
+                int c = stack[--sp];
+                cnt++;
+                int cx = c % gw, cy = c / gw;
+                if (cx < x0) x0 = cx;
+                if (cx > x1) x1 = cx;
+                if (cy < y0) y0 = cy;
+                if (cy > y1) y1 = cy;
+                if (cx > 0 && wm[c - 1] && lab[c - 1] == 0) { lab[c - 1] = nl; stack[sp++] = c - 1; }
+                if (cx < gw - 1 && wm[c + 1] && lab[c + 1] == 0) { lab[c + 1] = nl; stack[sp++] = c + 1; }
+                if (cy > 0 && wm[c - gw] && lab[c - gw] == 0) { lab[c - gw] = nl; stack[sp++] = c - gw; }
+                if (cy < gh - 1 && wm[c + gw] && lab[c + gw] == 0) { lab[c + gw] = nl; stack[sp++] = c + gw; }
+            }
+            int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+            // ไพ่สูงอย่างน้อย ~36px และพื้นขาวต้องแน่นพอ (ไม่ใช่เส้นขาวบาง ๆ)
+            if (cnt >= 50 && bh * st >= 36 && bw * st >= 24 && cnt >= bw * bh * 0.35f && bw < gw * 0.9f)
+                areas.add(new int[]{fl + x0 * st, ft + y0 * st, bw * st + st, bh * st + st});
+        }
+        out.whiteAreas = areas.size();
+        List<Card> cands = new ArrayList<>();
+        for (int[] a : areas) readArea(P, a[0], a[1], a[2], a[3], cands);
+        // ไพ่ใบหนึ่งมีได้ครั้งเดียว และกรอบมุมไพ่ห้ามซ้อนกัน: เก็บตัวที่เหมือนแม่แบบที่สุด
+        Collections.sort(cands, (p, q) -> Float.compare(p.score, q.score));
+        boolean[] seen = new boolean[52];
+        for (Card c : cands) {
+            if (seen[c.card()]) continue;
+            boolean overlap = false;
+            for (Card o : out.all)
+                if (c.x < o.x + o.w && o.x < c.x + c.w && c.y < o.y + o.h && o.y < c.y + c.h) { overlap = true; break; }
+            if (overlap) continue;
+            seen[c.card()] = true;
+            out.all.add(c);
+        }
+        for (Card c : out.all) if (c.sure) learn(c);
+        split(out, ft + fh / 2f);
+        return out;
+    }
+
+    private void readArea(BoardReader.Pixels P, int ax, int ay, int aw, int ah, List<Card> cands) {
+        int[] cls = new int[aw * ah];
+        for (int y = 0; y < ah; y++)
+            for (int x = 0; x < aw; x++) cls[y * aw + x] = inkClass(P.rgb(ax + x, ay + y));
+        int[] id = new int[aw * ah];
+        int[] stack = new int[aw * ah];
+        List<Blob> blobs = new ArrayList<>();
+        int nid = 0;
+        for (int i = 0; i < cls.length; i++) {
+            if (cls[i] == 0 || id[i] != 0) continue;
+            Blob b = new Blob();
+            b.cls = cls[i];
+            b.id = ++nid;
+            b.x0 = aw;
+            b.y0 = ah;
+            int sp = 0;
+            stack[sp++] = i;
+            id[i] = nid;
+            while (sp > 0) {
+                int c = stack[--sp];
+                b.n++;
+                int cx = c % aw, cy = c / aw;
+                if (cx < b.x0) b.x0 = cx;
+                if (cx > b.x1) b.x1 = cx;
+                if (cy < b.y0) b.y0 = cy;
+                if (cy > b.y1) b.y1 = cy;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int nx = cx + dx, ny = cy + dy;
+                        if (nx < 0 || ny < 0 || nx >= aw || ny >= ah) continue;
+                        int j = ny * aw + nx;
+                        if (id[j] == 0 && cls[j] == b.cls) {
+                            id[j] = nid;
+                            stack[sp++] = j;
+                        }
+                    }
+            }
+            if (b.n >= 10 && b.h() >= 7 && b.h() < ah * 0.6f && b.cls != OTHER) blobs.add(b);
+        }
+        // "10" = สองตัวอยู่แนวเดียวกันชิดกัน: ทำเป็นตัวเลขชุดเดียวด้วย
+        List<Blob> ranks = new ArrayList<>();
+        for (Blob a : blobs)
+            for (Blob b : blobs) {
+                if (a == b || a.cls != b.cls || b.x0 <= a.x0) continue;
+                int h = Math.max(a.h(), b.h());
+                if (Math.abs(a.y0 - b.y0) > 0.32f * h || Math.abs(a.y1 - b.y1) > 0.32f * h) continue;
+                int gap = b.x0 - a.x1;
+                if (gap < -1 || gap > 0.4f * h || a.w() > 0.6f * h) continue;
+                Blob m = new Blob();
+                m.cls = a.cls;
+                m.id = a.id;
+                m.id2 = b.id;
+                m.x0 = a.x0;
+                m.y0 = Math.min(a.y0, b.y0);
+                m.x1 = b.x1;
+                m.y1 = Math.max(a.y1, b.y1);
+                m.n = a.n + b.n;
+                m.pa = a;
+                m.pb = b;
+                ranks.add(m);
+            }
+        ranks.addAll(blobs);   // คู่ "10" ก่อน ถ้าอ่านเป็น 10 ได้ ตัว 1 กับ 0 จะไม่ถูกอ่านแยก
+        for (Blob r0 : ranks) {
+            if (r0.paired) continue;
+            Blob r = r0;
+            int rh = r.h();
+            Blob best = null;
+            float bestD = 1e9f;
+            boolean bestSide = false;
+            for (Blob s : blobs) {
+                if (s.cls != r.cls || s.id == r.id || s.id == r.id2) continue;
+                int sh = s.h(), sw = s.w();
+                if (sh < 0.4f * rh || sh > 1.45f * rh || sw < 0.35f * rh || sw > 1.7f * rh) continue;
+                float d;
+                float below = s.y0 - r.y1, right = s.x0 - r.x1;
+                boolean side = false;
+                // ดอกอยู่ใต้ตัวเลข (หาง Q ยื่นลงมาทับได้นิดหน่อย)
+                if (below >= -0.35f * rh && below <= 0.75f * rh && (s.y0 + s.y1) / 2f > r.y1 - 0.1f * rh
+                        && Math.abs(s.cx() - r.cx()) <= 0.6f * Math.max(r.w(), sw)) {
+                    d = Math.abs(below) + Math.abs(s.cx() - r.cx());
+                } else if (right >= -0.1f * rh && right <= 0.6f * rh && s.y0 < r.y1 && s.y1 > r.y0) {
+                    d = Math.abs(right) + Math.abs((s.y0 + s.y1) / 2f - (r.y0 + r.y1) / 2f) + rh * 0.3f;
+                    side = true;
+                } else continue;
+                if (d < bestD) {
+                    bestD = d;
+                    best = s;
+                    bestSide = side;
+                }
+            }
+            boolean split = false;
+            if (best == null && r.pa == null && r.h() > 1.45f * r.w()) {
+                // ตัวเลขกับดอกติดกันเป็นก้อนเดียว (เช่นหาง Q แตะดอก): ตัดที่เอวแคบสุด
+                Blob[] sp = splitTall(r, id, aw);
+                if (sp != null && sp[1].h() >= 0.35f * sp[0].h() && sp[1].h() <= 1.45f * sp[0].h()) {
+                    r = sp[0];
+                    best = sp[1];
+                    rh = r.h();
+                    split = true;
+                }
+            }
+            if (best == null) continue;
+            boolean[] rm = blobMask(id, aw, r);
+            float[] rf = grid(rm, r.w(), 0, 0, r.w(), r.h());
+            int rhol = holes(rm, r.w(), r.h());
+            float ra = r.w() / (float) r.h();
+            float[] per = new float[13];
+            java.util.Arrays.fill(per, 1e9f);
+            for (Tmpl t : rankT) {
+                float d = dist(rf, ra, rhol, t);
+                if (d < per[t.label]) per[t.label] = d;
+            }
+            for (Tmpl t : learned) {
+                float d = dist(rf, ra, rhol, t) * 0.85f;
+                if (d < per[t.label]) per[t.label] = d;
+            }
+            int rank = 0;
+            for (int k = 1; k < 13; k++) if (per[k] < per[rank]) rank = k;
+            float rd = per[rank], second = 1e9f;
+            for (int k = 0; k < 13; k++) if (k != rank && per[k] < second) second = per[k];
+            if (DBG != null) DBG.add(String.format("%s rd=%.2f 2nd=%.2f at %d,%d h=%d", RANK_TXT[rank], rd, second, ax + r.x0, ay + r.y0, r.h()));
+            if (rd > (split ? rankMax - 0.12f : rankMax)) continue;
+            boolean[] smk = blobMask(id, aw, best);
+            float[] sf = grid(smk, best.w(), 0, 0, best.w(), best.h());
+            int shol = holes(smk, best.w(), best.h());
+            float sa = best.w() / (float) best.h();
+            int suit = -1;
+            float sd = 1e9f;
+            float top = topWidth(smk, best.w(), best.h());
+            if (r.cls == BLACK || r.cls == RED) {
+                // ยอดแหลม (โพดำ/ข้าวหลามตัด) แคบมาก ส่วนดอกจิก/หัวใจด้านบนเป็นก้อนกลมกว้าง
+                suit = r.cls == BLACK ? (top < 0.40f ? 0 : 3) : (top < 0.42f ? 2 : 1);
+            }
+            for (Tmpl t : suitT) {
+                boolean ok = r.cls == BLACK ? (t.label == 0 || t.label == 3)
+                        : r.cls == RED ? (t.label == 1 || t.label == 2)
+                        : r.cls == BLUE ? t.label == 2 : t.label == 3;
+                if (!ok || (suit >= 0 && t.label != suit)) continue;
+                float d = dist(sf, sa, shol, t);
+                if (d < sd) { sd = d; if (r.cls == BLUE || r.cls == GREEN) suit = t.label; }
+            }
+            if (sd > (bestSide || split ? suitMax * 0.7f : suitMax)) continue;   // ดอกข้างตัวเลข: เข้มขึ้น (กันตัวหนังสือบนปุ่ม)
+            Card c = new Card();
+            c.rank = rank;
+            c.suit = suit;
+            int x0 = Math.min(r.x0, best.x0), y0 = Math.min(r.y0, best.y0);
+            int x1 = Math.max(r.x1, best.x1), y1 = Math.max(r.y1, best.y1);
+            c.x = ax + x0;
+            c.y = ay + y0;
+            c.w = x1 - x0 + 1;
+            c.h = y1 - y0 + 1;
+            c.score = rd + sd;
+            if (c.score > totalMax) continue;
+            c.lf = rf;
+            c.la = ra;
+            c.lh = rhol;
+            c.sure = rd < learnMax && second - rd > learnMargin;
+            cands.add(c);
+            if (r0.pa != null && rank == 8) { r0.pa.paired = true; r0.pb.paired = true; }
+        }
+    }
+
+    private static Blob[] splitTall(Blob b, int[] id, int stride) {
+        int h = b.h(), row = -1, bw = Integer.MAX_VALUE;
+        for (int y = b.y0 + (int) (h * 0.4f); y <= b.y0 + (int) (h * 0.75f); y++) {
+            int c = 0;
+            for (int x = b.x0; x <= b.x1; x++) if (id[y * stride + x] == b.id) c++;
+            if (c < bw) { bw = c; row = y; }
+        }
+        if (row < 0 || bw > 0.35f * b.w()) return null;
+        Blob t = sub(b, b.y0, row - 1, id, stride), u = sub(b, row + 1, b.y1, id, stride);
+        return t == null || u == null ? null : new Blob[]{t, u};
+    }
+
+    private static Blob sub(Blob b, int ya, int yb, int[] id, int stride) {
+        Blob o = new Blob();
+        o.cls = b.cls;
+        o.id = b.id;
+        o.x0 = Integer.MAX_VALUE;
+        o.y0 = Integer.MAX_VALUE;
+        o.x1 = -1;
+        o.y1 = -1;
+        for (int y = ya; y <= yb; y++)
+            for (int x = b.x0; x <= b.x1; x++)
+                if (id[y * stride + x] == b.id) {
+                    o.n++;
+                    if (x < o.x0) o.x0 = x;
+                    if (x > o.x1) o.x1 = x;
+                    if (y < o.y0) o.y0 = y;
+                    if (y > o.y1) o.y1 = y;
+                }
+        return o.n < 8 ? null : o;
+    }
+
+    /** ความกว้างช่วงบน (แถว 8–16% ของความสูง) เทียบความกว้างมากสุด */
+    private static float topWidth(boolean[] m, int w, int h) {
+        int maxW = 0;
+        for (int y = 0; y < h; y++) {
+            int a = -1, b = -1;
+            for (int x = 0; x < w; x++) if (m[y * w + x]) { if (a < 0) a = x; b = x; }
+            if (a >= 0) maxW = Math.max(maxW, b - a + 1);
+        }
+        int y0 = Math.round(h * 0.08f), y1 = Math.max(y0, Math.round(h * 0.16f));
+        float sum = 0;
+        int n = 0;
+        for (int y = y0; y <= y1 && y < h; y++) {
+            int a = -1, b = -1;
+            for (int x = 0; x < w; x++) if (m[y * w + x]) { if (a < 0) a = x; b = x; }
+            sum += a >= 0 ? b - a + 1 : 0;
+            n++;
+        }
+        return maxW == 0 || n == 0 ? 0 : sum / n / maxW;
+    }
+
+    private static boolean[] blobMask(int[] id, int stride, Blob b) {
+        int bw = b.w(), bh = b.h();
+        boolean[] m = new boolean[bw * bh];
+        for (int y = 0; y < bh; y++)
+            for (int x = 0; x < bw; x++) {
+                int v = id[(b.y0 + y) * stride + b.x0 + x];
+                m[y * bw + x] = v == b.id || v == b.id2;
+            }
+        return m;
+    }
+
+    /** แยกไพ่กลาง (แถวเดียวกัน 3–5 ใบ) กับไพ่ในมือ (2 ใบล่างสุดที่อยู่ใกล้กัน) */
+    private static void split(Read r, float midY) {
+        List<Card> all = r.all;
+        List<Card> bestRow = null;
+        float bestKey = 1e9f;
+        for (Card c : all) {
+            List<Card> row = new ArrayList<>();
+            for (Card o : all)
+                if (Math.abs((o.y + o.h / 2) - (c.y + c.h / 2)) <= 0.5f * c.h && Math.abs(o.h - c.h) <= 0.3f * c.h) row.add(o);
+            if (row.size() < 3 || row.size() > 5) continue;
+            float key = -row.size() * 10000f + Math.abs(c.y - midY);
+            if (key < bestKey) {
+                bestKey = key;
+                bestRow = row;
+            }
+        }
+        if (bestRow != null) {
+            Collections.sort(bestRow, (p, q) -> Float.compare(p.x, q.x));
+            r.board.addAll(bestRow);
+        }
+        Card h1 = null, h2 = null;
+        float bestY = -1e9f;
+        for (Card a : all) {
+            if (r.board.contains(a)) continue;
+            for (Card b : all) {
+                if (b == a || r.board.contains(b) || b.x < a.x) continue;
+                float h = Math.max(a.h, b.h);
+                if (Math.abs(a.y - b.y) > 1.6f * h || b.x - a.x > 5f * h) continue;
+                float y = a.y + b.y;
+                if (y > bestY) {
+                    bestY = y;
+                    h1 = a;
+                    h2 = b;
+                }
+            }
+        }
+        if (h1 != null) {
+            h1.hand = true;
+            h2.hand = true;
+            r.hand.add(h1);
+            r.hand.add(h2);
+        }
+    }
+}

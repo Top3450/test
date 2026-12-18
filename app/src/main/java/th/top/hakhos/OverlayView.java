@@ -66,6 +66,54 @@ public class OverlayView extends View {
         postInvalidate();
     }
 
+    /* ---------- โป๊กเกอร์ ---------- */
+    private boolean pokerMode;
+    private float[][] pkBox;          // x, y, w, h, 1 = ไพ่ในมือ
+    private String[] pkLab;
+    private float[] pkFrame;          // กรอบค้นหา (null = ทั้งจอ)
+    private final Paint pkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    public void setPoker(float[] frame, float[][] boxes, String[] labels, String text) {
+        pokerMode = true;
+        poolMode = false;
+        pkFrame = frame;
+        pkBox = boxes;
+        pkLab = labels;
+        banner = text;
+        move = null;
+        seen = null;
+        postInvalidate();
+    }
+
+    public void clearPoker() {
+        pokerMode = false;
+        pkBox = null;
+        postInvalidate();
+    }
+
+    private void drawPoker(Canvas cv) {
+        if (pkFrame != null) cv.drawRect(pkFrame[0], pkFrame[1], pkFrame[0] + pkFrame[2], pkFrame[1] + pkFrame[3], outline);
+        if (pkBox == null) return;
+        pkPaint.setStyle(Paint.Style.STROKE);
+        pkPaint.setStrokeWidth(2.5f * dp);
+        float ts = 13f * dp;
+        tp.setTextSize(ts);
+        for (int i = 0; i < pkBox.length; i++) {
+            float[] b = pkBox[i];
+            int col = b[4] > 0 ? 0xFFFF3DF0 : 0xFF00E5FF;
+            float pad = 3f * dp;
+            pkPaint.setColor(col);
+            cv.drawRoundRect(new RectF(b[0] - pad, b[1] - pad, b[0] + b[2] + pad, b[1] + b[3] + pad), 4f * dp, 4f * dp, pkPaint);
+            // ป้ายชื่อไพ่ที่แอพอ่านได้ (ไว้เช็คว่าอ่านถูก) วางเหนือกรอบ
+            String t = pkLab[i];
+            float tw = tp.measureText(t) + 8f * dp, x = b[0] - pad, y = b[1] - pad - ts - 6f * dp;
+            cv.drawRoundRect(new RectF(x, y, x + tw, y + ts + 6f * dp), 4f * dp, 4f * dp, bg);
+            tp.setColor(col);
+            cv.drawText(t, x + 4f * dp, y + ts, tp);
+        }
+        tp.setColor(0xFFFFFFFF);
+    }
+
     public void clearPool() {
         poolMode = false;
         shot = null;
@@ -224,6 +272,11 @@ public class OverlayView extends View {
             drawBanner(cv);
             return;
         }
+        if (pokerMode) {
+            drawPoker(cv);
+            drawBanner(cv);
+            return;
+        }
         float cell = bs / 8f;
         if (cell > 0) {
             cv.drawRect(bl, bt, bl + bs, bt + bs, outline);
@@ -277,6 +330,12 @@ public class OverlayView extends View {
         if (poolMode) {   // โต๊ะ: กันขอบรางกับหลุมด้วย
             float pad = Math.min(tw, th) * 0.12f;
             rl = tl - pad; rt = tt - pad; rr = tl + tw + pad; rb = tt + th + pad;
+        } else if (pokerMode) {   // ไม่ทับไพ่ที่เห็น (ไม่มีไพ่ = ไว้บนสุด)
+            rl = Float.MAX_VALUE; rt = Float.MAX_VALUE; rr = -Float.MAX_VALUE; rb = -Float.MAX_VALUE;
+            if (pkBox != null) for (float[] b : pkBox) {
+                rl = Math.min(rl, b[0]); rt = Math.min(rt, b[1] - 24f * dp); rr = Math.max(rr, b[0] + b[2]); rb = Math.max(rb, b[1] + b[3]);
+            }
+            if (pkBox == null || pkBox.length == 0) { rl = x0; rr = W; rt = y0; rb = y0; }
         } else {
             rl = bl; rt = bt; rr = bl + bs; rb = bt + bs;
         }
