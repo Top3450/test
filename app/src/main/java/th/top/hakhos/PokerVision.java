@@ -315,13 +315,29 @@ public final class PokerVision {
             }
             int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
             // ไพ่สูงอย่างน้อย ~36px และพื้นขาวต้องแน่นพอ (ไม่ใช่เส้นขาวบาง ๆ)
-            if (cnt >= 50 && bh * st >= 36 && bw * st >= 24 && cnt >= bw * bh * 0.35f && bw < gw * 0.9f)
-                areas.add(new int[]{fl + x0 * st, ft + y0 * st, bw * st + st, bh * st + st});
+            // ไม่ตัดพื้นขาวที่ใหญ่/โปร่ง (หน้าไพ่ที่ติดกับขอบโต๊ะสีอ่อน): อ่านเป็นช่อง ๆ แทน
+            if (cnt >= 50 && bh * st >= 36 && bw * st >= 24)
+                areas.add(new int[]{fl + x0 * st, ft + y0 * st, bw * st + st, bh * st + st, nl});
         }
         out.whiteAreas = areas.size();
         out.areas.addAll(areas);
         List<Card> cands = new ArrayList<>();
-        for (int[] a : areas) readArea(P, a[0], a[1], a[2], a[3], cands, out);
+        final int T = 480, STEP = 400;
+        for (int[] a : areas) {
+            if ((long) a[2] * a[3] <= 400_000L) { readArea(P, a[0], a[1], a[2], a[3], cands, out); continue; }
+            for (int ty = a[1]; ty < a[1] + a[3]; ty += STEP)
+                for (int tx = a[0]; tx < a[0] + a[2]; tx += STEP) {
+                    int tw = Math.min(T, a[0] + a[2] - tx), th = Math.min(T, a[1] + a[3] - ty);
+                    if (tw < 40 || th < 40) continue;
+                    int wc = 0, tc = 0;
+                    for (int gy = (ty - ft) / st; gy < Math.min(gh, (ty - ft + th) / st); gy++)
+                        for (int gx = (tx - fl) / st; gx < Math.min(gw, (tx - fl + tw) / st); gx++) {
+                            tc++;
+                            if (gy >= 0 && gx >= 0 && lab[gy * gw + gx] == a[4]) wc++;
+                        }
+                    if (wc >= 40 && wc >= tc * 0.05f) readArea(P, tx, ty, tw, th, cands, out);
+                }
+        }
         // ไพ่ใบหนึ่งมีได้ครั้งเดียว และกรอบมุมไพ่ห้ามซ้อนกัน: เก็บตัวที่เหมือนแม่แบบที่สุด
         Collections.sort(cands, (p, q) -> Float.compare(p.score, q.score));
         boolean[] seen = new boolean[52];
@@ -376,7 +392,8 @@ public final class PokerVision {
                         }
                     }
             }
-            if (b.n >= 10 && b.h() >= 7 && b.h() < ah * 0.6f && b.cls != OTHER) blobs.add(b);
+            if (b.n >= 10 && b.h() >= 7 && b.h() < Math.min(ah * 0.6f, 220) && b.w() < 220 && b.cls != OTHER && onWhite(P, ax, ay, b))
+                blobs.add(b);
         }
         out.blobs += blobs.size();
         // "10" = สองตัวอยู่แนวเดียวกันชิดกัน: ทำเป็นตัวเลขชุดเดียวด้วย
@@ -571,6 +588,25 @@ public final class PokerVision {
             n++;
         }
         return maxW == 0 || n == 0 ? 0 : sum / n / maxW;
+    }
+
+    /** ตัวอักษรต้องอยู่บนพื้นขาว: ขอบรอบกรอบตัวอักษรเป็นสีขาวอย่างน้อยครึ่งหนึ่ง */
+    private static boolean onWhite(BoardReader.Pixels P, int ax, int ay, Blob b) {
+        int pad = Math.max(2, Math.round(b.h() * 0.12f));
+        int x0 = ax + b.x0 - pad, x1 = ax + b.x1 + pad, y0 = ay + b.y0 - pad, y1 = ay + b.y1 + pad;
+        int n = 0, w = 0;
+        int sx = Math.max(1, (x1 - x0) / 12), sy = Math.max(1, (y1 - y0) / 12);
+        for (int x = x0; x <= x1; x += sx) {
+            n += 2;
+            if (white(P.rgb(x, y0))) w++;
+            if (white(P.rgb(x, y1))) w++;
+        }
+        for (int y = y0; y <= y1; y += sy) {
+            n += 2;
+            if (white(P.rgb(x0, y))) w++;
+            if (white(P.rgb(x1, y))) w++;
+        }
+        return w * 2 >= n;
     }
 
     private static boolean[] blobMask(int[] id, int stride, Blob b) {
