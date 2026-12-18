@@ -463,16 +463,10 @@ public class CaptureService extends Service {
             for (int i = 0; i < mh.length; i++) mh[i] = r.hand.get(i).card();
             // ไพ่อื่นบนโต๊ะ: แถวที่ใกล้กลางจอที่สุด = กองทิ้ง (เรียงซ้ายเก่า → ขวาใหม่) ที่เหลือ = ชุดที่ลงแล้ว
             java.util.List<java.util.List<PokerVision.Card>> rws = CardGames.rows(r.board);
-            float midY = fr != null ? fr[1] + fr[3] / 2f : (sh > 0 ? sh / 2f : 540);
-            java.util.List<PokerVision.Card> pileRow = null;
-            for (java.util.List<PokerVision.Card> row : rws)
-                if (pileRow == null || Math.abs(row.get(0).y - midY) < Math.abs(pileRow.get(0).y - midY)) pileRow = row;
+            java.util.List<PokerVision.Card> pileRow = CardGames.pileRow(rws);
             final int[] pile = new int[pileRow == null ? 0 : pileRow.size()];
             for (int i = 0; i < pile.length; i++) pile[i] = pileRow.get(i).card();
-            java.util.List<Integer> tb = new java.util.ArrayList<>();
-            for (java.util.List<PokerVision.Card> row : rws) if (row != pileRow) for (PokerVision.Card c : row) tb.add(c.card());
-            final int[] table = new int[tb.size()];
-            for (int i = 0; i < table.length; i++) table[i] = tb.get(i);
+            final java.util.List<int[]> table = CardGames.melds(rws, pileRow);
             final int[] seenAll = new int[r.board.size()];
             for (int i = 0; i < seenAll.length; i++) seenAll[i] = r.board.get(i).card();
             final int opp = Math.max(1, sp.getInt("pkOpp", 1));
