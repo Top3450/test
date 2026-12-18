@@ -28,6 +28,8 @@ public final class DummyMemory {
     public boolean headGone;
     /** จำนวนไพ่ในมือบอทแต่ละตัว (อ่านจากไพ่หลังเล็กข้างจอ) null = มองไม่เห็น */
     public int[] botCards;
+    /** จำนวนบอทที่เห็นไพ่หลังเล็ก (แม้อ่านเลขไม่ได้) และที่เดาจากตอนแจกไพ่ (0 = ไม่รู้) */
+    public int botCount, estBots;
     /** กติกา น็อคมืด / น็อคสี (คูณ 2) */
     public boolean darkSuit;
 
@@ -87,6 +89,12 @@ public final class DummyMemory {
                 || (tableCards <= 1 && hand.length >= 7 && lastHand.length > 0 && lastHand.length <= 3);
         if (fresh) reset();
         if (first) { first = false; watchedStart = melds.isEmpty(); }
+        if (fresh) estBots = 0;
+        // ต้นเกม (โต๊ะยังว่าง): แจก 11 ใบ = เล่น 2 คน, แจก 7 ใบ = 3 หรือ 4 คน (กองจั่วเริ่ม 30 หรือ 23)
+        if (melds.isEmpty() && pile.length <= 2 && hand.length >= 6) {
+            if (hand.length >= 10) estBots = 1;
+            else if (hand.length <= 8 && deckNow >= 0) estBots = deckNow >= 26 ? 2 : 3;
+        }
         if (deckNow >= 0) { deck = deckNow; lastDeck = deckNow; }
         // หัว = ใบแรกของกองทิ้งตอนต้นเกม พอหายจากกอง = มีคนเก็บไปแล้ว
         if (headCard < 0 && melds.isEmpty() && pile.length >= 1 && watchedStart) headCard = pile[0];
@@ -132,7 +140,7 @@ public final class DummyMemory {
     /** แต้มที่เราลงไปแล้วในเกมนี้ (รวมสเปโต +50 หัว +50) */
     public int myPoints() {
         int p = 0;
-        for (int c = 0; c < 52; c++) if (mine[c]) p += CardGames.dummyValue(c) + (c == CardGames.SPETO_2C || c == CardGames.SPETO_QS ? 50 : 0);
+        for (int c = 0; c < 52; c++) if (mine[c]) p += CardGames.dummyValue(c);
         if (headCard >= 0 && mine[headCard]) p += 50;
         return p;
     }
@@ -140,7 +148,7 @@ public final class DummyMemory {
     /** แต้มที่บอทลงไปแล้วรวมกัน */
     public int othersPoints(java.util.List<int[]> melds) {
         int p = 0;
-        for (int[] m : melds) for (int c : m) if (!mine[c]) p += CardGames.dummyValue(c) + (c == CardGames.SPETO_2C || c == CardGames.SPETO_QS ? 50 : 0);
+        for (int[] m : melds) for (int c : m) if (!mine[c]) p += CardGames.dummyValue(c);
         if (headCard >= 0 && headGone && !mine[headCard]) p += 50;
         return p;
     }

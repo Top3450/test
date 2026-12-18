@@ -612,9 +612,19 @@ public final class CardGames {
     }
 
     /** สถานะเกมสำหรับจำลอง: จำนวนไพ่บอทแต่ละตัว แต้มที่ลงไปแล้ว น็อคมืด/สี และการเดาไพ่บอท */
+    /** จำนวนบอท: นับจากไพ่หลังเล็กข้างจอ > เดาจากตอนแจกไพ่ (11 ใบ = 2 คน, 7 ใบ = 3–4 คนดูจากกองจั่ว) > ที่ตั้งไว้ */
+    static int bots(DummyMemory mem, int players) {
+        if (mem != null) {
+            if (mem.botCards != null && mem.botCards.length > 0) return mem.botCards.length;
+            if (mem.botCount > 0) return mem.botCount;
+            if (mem.estBots > 0) return mem.estBots;
+        }
+        return Math.max(1, players - 1);
+    }
+
     private static DummySim.Ctx baseCtx(int[] hand, int[] pile, List<int[]> table, DummyMemory mem, int players, int np) {
         DummySim.Ctx x = new DummySim.Ctx();
-        int opp = Math.max(1, players - 1);
+        int opp = bots(mem, players);
         int[] sizes;
         if (mem != null && mem.botCards != null && mem.botCards.length > 0) {
             sizes = new int[mem.botCards.length];
@@ -622,7 +632,7 @@ public final class CardGames {
             opp = sizes.length;
         } else {
             int oppT = mem != null ? mem.oppTotal(hand, pile, table) : -1;
-            int each = oppT >= 0 ? Math.max(1, Math.round(oppT / (float) opp)) : Math.min(Math.max(3, hand.length), 11);
+            int each = oppT >= 0 ? Math.max(1, Math.min(14, Math.round(oppT / (float) opp))) : Math.min(Math.max(3, hand.length), 11);
             sizes = new int[opp];
             java.util.Arrays.fill(sizes, each);
         }
@@ -738,7 +748,7 @@ public final class CardGames {
         else sb.append("ตาเรา (จั่วแล้ว)");
         // บอทใกล้น็อค: ไพ่ในมือบอทเฉลี่ยเหลือน้อย = เล่นป้องกัน
         int oppT = mem != null ? mem.oppTotal(hand, pile, table) : -1;
-        double oppAvg = oppT >= 0 ? oppT / (double) Math.max(1, players - 1) : -1;
+        double oppAvg = oppT >= 0 ? oppT / (double) bots(mem, players) : -1;
         int botMin = -1;
         if (mem != null && mem.botCards != null && mem.botCards.length > 0) { botMin = 99; for (int z : mem.botCards) botMin = Math.min(botMin, z); }
         boolean defend = botMin >= 0 ? botMin <= 3 : oppAvg >= 0 && oppAvg <= 3.0;
@@ -763,7 +773,7 @@ public final class CardGames {
                     if (!canLay(c, ms.get(j))) continue;
                     ms.set(j, plus(ms.get(j), c));
                     laid.add(c);
-                    layPts += dummyValue(c) + ((c == SPETO_2C || c == SPETO_QS) ? 50 : 0);
+                    layPts += dummyValue(c);
                     rest.remove(i--);
                     changed = true;
                     break;
@@ -774,7 +784,7 @@ public final class CardGames {
         if (rest.isEmpty() && !laid.isEmpty()) {
             int low = laid.get(laid.size() - 1);
             laid.remove(laid.size() - 1);
-            layPts -= dummyValue(low) + ((low == SPETO_2C || low == SPETO_QS) ? 50 : 0);
+            layPts -= dummyValue(low);
             rest.add(low);
         }
         if (!laid.isEmpty()) sb.append(" · ③ ฝาก ").append(names(laid)).append(" (+").append(layPts).append(")");

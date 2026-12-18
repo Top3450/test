@@ -526,15 +526,16 @@ public class CaptureService extends Service {
             ui.post(() -> overlay.setPoker(fr, boxes, labs, "⏳ กำลังคิด…", ar));
             exec.submit(() -> {
                 if (gmode == 7) {
-                    // เชื่อเลขไพ่บอทเฉพาะเมื่อสมเหตุสมผล: 1–14 ใบ และรวมกันตรงกับที่นับจากกองจั่ว (คลาดได้ 3)
+                    // จำนวนบอท = จำนวนไพ่หลังเล็กที่เห็น · เลขในนั้นเชื่อเมื่อ 1–14 ใบ และรวมกันไม่ห่างจากที่นับจากกองจั่วเกิน 5
                     int[] bs = botsSeen;
+                    dummyMem.botCount = bs != null ? bs.length : 0;
                     if (bs != null) {
                         int sum = 0;
                         for (int v : bs) { sum += v; if (v < 1 || v > 14) bs = null; }
                         if (bs != null && deck >= 0) {
                             int known = 52 - deck - pile.length - mh.length;
                             for (int[] m : table) known -= m.length;
-                            if (Math.abs(known - sum) > 3) bs = null;
+                            if (Math.abs(known - sum) > 5) bs = null;
                         }
                     }
                     dummyMem.botCards = bs;
@@ -550,7 +551,7 @@ public class CaptureService extends Service {
                 }
                 String text = gmode == 6
                         ? CardGames.kangAdvice(mh, pile.length > 0 ? pile[pile.length - 1] : -1, seenAll, opp, new java.util.Random())
-                        : CardGames.dummyAdvice(mh, pile, table, true, dummyMem, dummyMem.botCards != null ? dummyMem.botCards.length + 1 : opp + 1, phase);
+                        : CardGames.dummyAdvice(mh, pile, table, true, dummyMem, Math.max(1, sp.getInt("dmBots", 1)) + 1, phase);
                 if (g != pkGen) return;
                 pkBanner = text;
                 ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
