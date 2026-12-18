@@ -292,7 +292,9 @@ public final class CardGames {
             for (int i = 0; i < ws.length; i++) ws[i] = row.get(i).w;
             java.util.Arrays.sort(ws);
             // กองทิ้งวางห่างกันเกือบเต็มใบ (ระยะ > 2 เท่าความกว้างมุมไพ่) ส่วนชุดที่ลงจะซ้อนกันแน่น
-            if (medianGap(row) < 2.0f * ws[ws.length / 2]) continue;
+            float minG = Float.MAX_VALUE;
+            for (int i = 1; i < row.size(); i++) minG = Math.min(minG, row.get(i).x - row.get(i - 1).x);
+            if (minG < 2.0f * ws[ws.length / 2]) continue;
             if (best == null || row.size() > best.size()) best = row;
         }
         // ต้นเกมกองทิ้งมีใบเดียว (หัว): แถวบนสุดที่มีใบเดียว
@@ -300,24 +302,110 @@ public final class CardGames {
         return best;
     }
 
-    /** แบ่งแถวชุดบนโต๊ะเป็นชุด ๆ ตามช่องว่างที่กว้างกว่าระยะซ้อนปกติ */
+    /** แบ่งแถวชุดบนโต๊ะเป็นชุด ๆ ตามช่องว่าง แล้วเติมใบที่อ่านไม่ออกจากรูปแบบของชุด (ตอง/เรียง) */
     public static List<int[]> melds(List<List<PokerVision.Card>> rows, List<PokerVision.Card> pile) {
         List<int[]> out = new ArrayList<>();
+        used = new boolean[52];
+        for (List<PokerVision.Card> row : rows) for (PokerVision.Card c : row) used[c.card()] = true;
         for (List<PokerVision.Card> row : rows) {
             if (row == pile) continue;
             float minGap = Float.MAX_VALUE;
             for (int i = 1; i < row.size(); i++) minGap = Math.min(minGap, row.get(i).x - row.get(i - 1).x);
             List<Integer> cur = new ArrayList<>();
             for (int i = 0; i < row.size(); i++) {
-                if (i > 0 && row.get(i).x - row.get(i - 1).x > Math.max(1.6f * minGap, 1.2f * row.get(i).h)) {
-                    out.add(toArr(cur));
-                    cur.clear();
+                int c = row.get(i).card();
+                if (i > 0) {
+                    float g = row.get(i).x - row.get(i - 1).x;
+                    int slots = Math.round(g / minGap);
+                    List<Integer> tryG = new ArrayList<>(cur);
+                    if (slots == 2) tryG.add(-1);   // เว้นไว้หนึ่งใบที่มองไม่ออก
+                    tryG.add(c);
+                    // ช่องกว้างมาก หรือใส่แล้วไม่เป็นชุดเดียวกัน (ไม่ใช่ตอง/เรียงเดียวกัน) = เริ่มชุดใหม่
+                    if (slots >= 3 || !consistent(tryG)) {
+                        out.add(fill(cur));
+                        cur.clear();
+                    } else {
+                        cur = tryG;
+                        continue;
+                    }
                 }
-                cur.add(row.get(i).card());
+                cur.add(c);
             }
-            if (!cur.isEmpty()) out.add(toArr(cur));
+            if (!cur.isEmpty()) out.add(fill(cur));
         }
         return out;
+    }
+
+    private static boolean[] used;
+
+    private static boolean consistent(List<Integer> g) {
+        List<Integer> known = new ArrayList<>();
+        for (int c : g) if (c >= 0) known.add(c);
+        if (known.size() <= 1) return true;
+        boolean set = true;
+        for (int c : known) if ((c >> 2) != (known.get(0) >> 2)) set = false;
+        if (set) return g.size() <= 4;
+        for (int c : known) if ((c & 3) != (known.get(0) & 3)) return false;
+        for (int startA = 0; startA < 2; startA++) {
+            int off = Integer.MIN_VALUE;
+            boolean ok = true;
+            for (int i = 0; i < g.size() && ok; i++) {
+                int c = g.get(i);
+                if (c < 0) continue;
+                int q = seq(c);
+                if (q == 0 && startA == 1) q = 13;
+                if (off == Integer.MIN_VALUE) off = q - i;
+                else if (q - i != off) ok = false;
+            }
+            if (ok && off >= 0 && off + g.size() - 1 <= 13) return true;
+        }
+        return false;
+    }
+
+    /** เติมใบที่อ่านไม่ออก (-1): ตอง = เลขเดียวกันดอกที่ยังไม่มี, เรียง = ดอกเดียวกันลำดับต่อกัน */
+    private static int[] fill(List<Integer> g) {
+        List<Integer> known = new ArrayList<>();
+        for (int c : g) if (c >= 0) known.add(c);
+        if (known.size() == g.size() || known.isEmpty()) return toArr(known);
+        boolean set = true, suit = true;
+        for (int c : known) {
+            if ((c >> 2) != (known.get(0) >> 2)) set = false;
+            if ((c & 3) != (known.get(0) & 3)) suit = false;
+        }
+        List<Integer> res = new ArrayList<>();
+        if (set && !suit) {
+            boolean[] has = new boolean[4];
+            for (int c : known) has[c & 3] = true;
+            int rk = known.get(0) >> 2;
+            if (used != null) for (int s2 = 0; s2 < 4; s2++) if (used[rk * 4 + s2]) has[s2] = true;   // ใบที่เห็นที่อื่นแล้วไม่ใช่ใบนี้
+            for (int c : g) {
+                if (c >= 0) { res.add(c); continue; }
+                for (int s = 0; s < 4; s++) if (!has[s]) { has[s] = true; res.add((known.get(0) >> 2) * 4 + s); break; }
+            }
+            return toArr(res);
+        }
+        if (suit) {
+            // หาตำแหน่งเริ่มของเรียงจากใบที่อ่านได้ (A ใช้ได้ทั้ง 0 และ 13)
+            for (int startA = 0; startA < 2; startA++) {
+                int off = Integer.MIN_VALUE;
+                boolean ok = true;
+                for (int i = 0; i < g.size() && ok; i++) {
+                    int c = g.get(i);
+                    if (c < 0) continue;
+                    int q = seq(c);
+                    if (q == 0 && startA == 1) q = 13;
+                    if (off == Integer.MIN_VALUE) off = q - i;
+                    else if (q - i != off) ok = false;
+                }
+                if (!ok || off < 0 || off + g.size() - 1 > 13) continue;
+                for (int i = 0; i < g.size(); i++) {
+                    int q = off + i, r = q == 0 || q == 13 ? 12 : q - 1;
+                    res.add(r * 4 + (known.get(0) & 3));
+                }
+                return toArr(res);
+            }
+        }
+        return toArr(known);
     }
 
     private static int[] toArr(List<Integer> l) {

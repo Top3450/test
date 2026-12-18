@@ -24,6 +24,7 @@ public final class PokerVision {
         public float score;
         public boolean hand;
         boolean flip;
+        int alt = -1;        // ดอกสำรอง (สีเดียวกัน) ถ้าดอกแรกซ้ำกับใบที่อ่านได้แล้ว
         float[] lf;          // ลักษณะตัวเลข (ไว้จำแบบอักษรของเกมนี้เมื่อมั่นใจ)
         float la;
         int lh;
@@ -43,6 +44,9 @@ public final class PokerVision {
     private static final class Tmpl {
         int label, holes;
         boolean flip;      // มุมล่างขวาของไพ่ (ตัวเลขกลับหัว ดอกอยู่บน)
+        float[][] part;    // ส่วนซ้ายของตัวอักษร (ไพ่ใบถัดไปบังด้านขวา) ไว้เดาส่วนที่หาย
+        float[] partAsp;
+        int[] partHoles;
         float[] f;
         float aspect;
     }
@@ -50,6 +54,8 @@ public final class PokerVision {
     private final List<Tmpl> rankT = new ArrayList<>(), suitT = new ArrayList<>();
     /** ตัวเลขที่จำจากเกมนี้เอง (อ่านมั่นใจมาก) ใช้คู่กับแม่แบบ ทำให้อ่านเกมนี้แม่นขึ้นเรื่อย ๆ */
     private final List<Tmpl> learned = new ArrayList<>();
+    /** รูปดอกของเกมนี้ที่รู้คำตอบแล้ว */
+    private final List<Tmpl> learnedSuit = new ArrayList<>();
     public float learnMax = 0f, learnMargin = 0.10f;   // ปิดไว้: ทดสอบแล้วไม่ช่วย
     public boolean learnChanged;
     public float rankMax = 0.40f, suitMax = 0.45f, totalMax = 0.52f;
@@ -112,7 +118,38 @@ public final class PokerVision {
         boolean[] c = new boolean[bw * bh];
         for (int y = 0; y < bh; y++) for (int x = 0; x < bw; x++) c[y * bw + x] = m[(y0 + y) * w + x0 + x];
         t.holes = holes(c, bw, bh);
+        if (!PARTIAL) return t;
+        // ตัวอักษรที่ถูกบังด้านขวา: เหลือให้เห็น 1/2, 2/3, 4/5 ของความกว้าง
+        t.part = new float[PF.length][];
+        t.partAsp = new float[PF.length];
+        t.partHoles = new int[PF.length];
+        for (int i = 0; i < PF.length; i++) {
+            int cw = Math.max(1, Math.round(bw * PF[i]));
+            t.part[i] = grid(m, w, x0, y0, cw, bh);
+            t.partAsp[i] = cw / (float) bh;
+            boolean[] pc = new boolean[cw * bh];
+            for (int y = 0; y < bh; y++) for (int x = 0; x < cw; x++) pc[y * cw + x] = c[y * bw + x];
+            t.partHoles[i] = holes(pc, cw, bh);
+        }
         return t;
+    }
+
+    public static boolean PARTIAL = true;
+    private static final float[] PF = {0.5f, 0.67f, 0.8f};
+    public float partPenalty = 0.06f;
+
+    /** ระยะกับแม่แบบ: เทียบทั้งตัว หรือเทียบเฉพาะส่วนซ้ายที่เห็น (แล้วเดาส่วนที่ถูกบัง) */
+    private float distAny(float[] a, float asp, int holes, Tmpl t, boolean allowPart) {
+        float d = dist(a, asp, holes, t);
+        if (!allowPart || t.part == null) return d;
+        for (int i = 0; i < PF.length; i++) {
+            float s = 0;
+            float[] f = t.part[i];
+            for (int k = 0; k < a.length; k++) s += Math.abs(a[k] - f[k]);
+            float pd = s / a.length + 0.25f * Math.abs((float) Math.log(asp / t.partAsp[i])) + 0.12f * Math.abs(holes - t.partHoles[i]) + partPenalty;
+            if (pd < d) d = pd;
+        }
+        return d;
     }
 
     /** จำนวนรูในตัวอักษร (0, 6, 8, 9, A, Q มีรู) ไม่นับรูเล็กมาก */
@@ -179,6 +216,16 @@ public final class PokerVision {
     public static List<Object[]> CAPT;
 
     /** เพิ่มแบบตัวเลขของเกมที่รู้คำตอบแล้ว (ใช้สร้างชุดแบบอักษรติดแอพ) */
+    public void addLearnedSuit(int label, float[] f, float aspect, int holes, boolean flip) {
+        Tmpl t = new Tmpl();
+        t.label = label;
+        t.f = f;
+        t.aspect = aspect;
+        t.holes = holes;
+        t.flip = flip;
+        learnedSuit.add(t);
+    }
+
     public void addLearned(int label, float[] f, float aspect, int holes) {
         Tmpl t = new Tmpl();
         t.label = label;
@@ -257,26 +304,45 @@ public final class PokerVision {
 
     public void save(java.io.DataOutputStream o) throws java.io.IOException {
         o.writeInt(learned.size());
-        for (Tmpl t : learned) {
-            o.writeByte(t.label);
-            o.writeByte(t.holes);
-            o.writeFloat(t.aspect);
-            for (float v : t.f) o.writeByte(Math.round(v * 255) - 128);
+        for (Tmpl t : learned) writeT(o, t);
+        o.writeInt(learnedSuit.size());
+        for (Tmpl t : learnedSuit) {
+            writeT(o, t);
+            o.writeBoolean(t.flip);
         }
+    }
+
+    private static void writeT(java.io.DataOutputStream o, Tmpl t) throws java.io.IOException {
+        o.writeByte(t.label);
+        o.writeByte(t.holes);
+        o.writeFloat(t.aspect);
+        for (float v : t.f) o.writeByte(Math.round(v * 255) - 128);
     }
 
     public void load(java.io.DataInputStream in) throws java.io.IOException {
         learned.clear();
+        learnedSuit.clear();
         int n = in.readInt();
-        for (int i = 0; i < n; i++) {
-            Tmpl t = new Tmpl();
-            t.label = in.readByte();
-            t.holes = in.readByte();
-            t.aspect = in.readFloat();
-            t.f = new float[GW * GH];
-            for (int j = 0; j < t.f.length; j++) t.f[j] = (in.readByte() + 128) / 255f;
-            learned.add(t);
+        for (int i = 0; i < n; i++) learned.add(readT(in));
+        try {
+            int m = in.readInt();
+            for (int i = 0; i < m; i++) {
+                Tmpl t = readT(in);
+                t.flip = in.readBoolean();
+                learnedSuit.add(t);
+            }
+        } catch (java.io.EOFException ignored) {
         }
+    }
+
+    private static Tmpl readT(java.io.DataInputStream in) throws java.io.IOException {
+        Tmpl t = new Tmpl();
+        t.label = in.readByte();
+        t.holes = in.readByte();
+        t.aspect = in.readFloat();
+        t.f = new float[GW * GH];
+        for (int j = 0; j < t.f.length; j++) t.f[j] = (in.readByte() + 128) / 255f;
+        return t;
     }
 
     /* ---------------- อ่านจอ ---------------- */
@@ -353,7 +419,7 @@ public final class PokerVision {
         List<Card> cands = new ArrayList<>();
         final int T = 480, STEP = 400;
         for (int[] a : areas) {
-            if ((long) a[2] * a[3] <= 400_000L) { readArea(P, a[0], a[1], a[2], a[3], cands, out); continue; }
+            if ((long) a[2] * a[3] <= 400_000L) { readSplit(P, a[0], a[1], a[2], a[3], cands, out, 0); continue; }
             for (int ty = a[1]; ty < a[1] + a[3]; ty += STEP)
                 for (int tx = a[0]; tx < a[0] + a[2]; tx += STEP) {
                     int tw = Math.min(T, a[0] + a[2] - tx), th = Math.min(T, a[1] + a[3] - ty);
@@ -370,18 +436,42 @@ public final class PokerVision {
         // ไพ่ใบหนึ่งมีได้ครั้งเดียว และกรอบมุมไพ่ห้ามซ้อนกัน: เก็บตัวที่เหมือนแม่แบบที่สุด
         Collections.sort(cands, (p, q) -> Float.compare(p.score, q.score));
         boolean[] seen = new boolean[52];
+        Card[] seenAt = new Card[52];
         for (Card c : cands) {
+            // ไพ่ 1 สำรับมีใบละใบ: ถ้าซ้ำ ลองดอกสำรองสีเดียวกัน (ดอกที่ถูกบังมักอ่านสลับ ♦/♥ ♠/♣)
+            if (seen[c.card()] && c.alt >= 0 && !seen[c.rank * 4 + c.alt]) {
+                Card o = seenAt[c.card()];
+                boolean sameCard = Math.abs(o.x - c.x) < 4 * o.h && Math.abs(o.y - c.y) < 6 * o.h;   // อีกมุมของใบเดิม
+                if (!sameCard) c.suit = c.alt;
+            }
             if (seen[c.card()]) continue;
             boolean overlap = false;
             for (Card o : out.all)
                 if (c.x < o.x + o.w && o.x < c.x + c.w && c.y < o.y + o.h && o.y < c.y + c.h) { overlap = true; break; }
             if (overlap) continue;
             seen[c.card()] = true;
+            seenAt[c.card()] = c;
             out.all.add(c);
         }
         for (Card c : out.all) if (c.sure) learn(c);
         split(out, ft + fh / 2f);
         return out;
+    }
+
+    /** อ่านพื้นนี้ ถ้าไม่ได้ไพ่เลย แบ่งครึ่งตามด้านยาวแล้วอ่านใหม่ ซอยลงไปได้ 2 ชั้น */
+    private void readSplit(BoardReader.Pixels P, int ax, int ay, int aw, int ah, List<Card> cands, Read out, int depth) {
+        int before = cands.size();
+        readArea(P, ax, ay, aw, ah, cands, out);
+        if (cands.size() > before || depth >= 2 || Math.max(aw, ah) < 120) return;
+        if (aw >= ah) {
+            int hw = aw / 2;
+            readSplit(P, ax, ay, hw + 8, ah, cands, out, depth + 1);
+            readSplit(P, ax + hw - 8, ay, aw - hw + 8, ah, cands, out, depth + 1);
+        } else {
+            int hh = ah / 2;
+            readSplit(P, ax, ay, aw, hh + 8, cands, out, depth + 1);
+            readSplit(P, ax, ay + hh - 8, aw, ah - hh + 8, cands, out, depth + 1);
+        }
     }
 
     private void readArea(BoardReader.Pixels P, int ax, int ay, int aw, int ah, List<Card> cands, Read out) {
@@ -515,12 +605,18 @@ public final class PokerVision {
             float[] rf = grid(rm, r.w(), 0, 0, r.w(), r.h());
             int rhol = holes(rm, r.w(), r.h());
             float ra = r.w() / (float) r.h();
-            if (CAPT != null) CAPT.add(new Object[]{ax + r.x0, ay + r.y0, r.h(), r.w(), rf, ra, rhol, bestFlip, r0.pa != null});
+            if (CAPT != null) {
+                boolean[] sm0 = blobMask(id, aw, best);
+                CAPT.add(new Object[]{ax + r.x0, ay + r.y0, r.h(), r.w(), rf, ra, rhol, bestFlip, r0.pa != null,
+                        grid(sm0, best.w(), 0, 0, best.w(), best.h()), best.w() / (float) best.h(), holes(sm0, best.w(), best.h())});
+            }
             float[] per = new float[13];
             java.util.Arrays.fill(per, 1e9f);
+            // ตัวเลขแคบกว่าปกติ = น่าจะถูกไพ่ใบถัดไปบัง: ลองเทียบแบบครึ่งตัว
+            boolean narrow = ra < 0.55f;
             for (Tmpl t : rankT) {
                 if (t.flip != bestFlip) continue;
-                float d = dist(rf, ra, rhol, t);
+                float d = distAny(rf, ra, rhol, t, narrow && !bestFlip);
                 if (d < per[t.label]) per[t.label] = d;
             }
             if (!bestFlip) for (Tmpl t : learned) {
@@ -538,21 +634,36 @@ public final class PokerVision {
             float[] sf = grid(smk, best.w(), 0, 0, best.w(), best.h());
             int shol = holes(smk, best.w(), best.h());
             float sa = best.w() / (float) best.h();
-            int suit = -1;
-            float sd = 1e9f;
+            int suit = -1, alt = -1;
+            float sd = 1e9f, altD = 1e9f;
             float top = topWidth(smk, best.w(), best.h(), bestFlip);
-            if (r.cls == BLACK || r.cls == RED) {
-                // ยอดแหลม (โพดำ/ข้าวหลามตัด) แคบมาก ส่วนดอกจิก/หัวใจด้านบนเป็นก้อนกลมกว้าง
-                suit = r.cls == BLACK ? (top < 0.40f ? 0 : 3) : (top < 0.42f ? 2 : 1);
-            }
+            // เทียบกับรูปดอกของเกมนี้ (ถ้ามี) และรูปดอกมาตรฐาน (ทั้งตัว/ครึ่งตัวเผื่อถูกบัง)
+            float[] sdist = new float[4];
+            java.util.Arrays.fill(sdist, 1e9f);
+            boolean sNarrow = sa < 0.6f;
             for (Tmpl t : suitT) {
-                boolean ok = r.cls == BLACK ? (t.label == 0 || t.label == 3)
-                        : r.cls == RED ? (t.label == 1 || t.label == 2)
-                        : r.cls == BLUE ? t.label == 2 : t.label == 3;
-                if (!ok || t.flip != bestFlip || (suit >= 0 && t.label != suit)) continue;
-                float d = dist(sf, sa, shol, t);
-                if (d < sd) { sd = d; if (r.cls == BLUE || r.cls == GREEN) suit = t.label; }
+                if (t.flip != bestFlip) continue;
+                float d = distAny(sf, sa, shol, t, sNarrow);
+                if (d < sdist[t.label]) sdist[t.label] = d;
             }
+            for (Tmpl t : learnedSuit) {
+                if (t.flip != bestFlip) continue;
+                float d = dist(sf, sa, shol, t) * 0.8f;
+                if (d < sdist[t.label]) sdist[t.label] = d;
+            }
+            // ยอดแหลม (โพดำ/ข้าวหลามตัด) แคบ ส่วนดอกจิก/หัวใจด้านบนกว้าง: ใช้ช่วยเมื่อชัดเจน
+            if (r.cls == BLACK || r.cls == RED) {
+                float thr = r.cls == BLACK ? 0.40f : 0.42f, k = Math.max(-1f, Math.min(1f, (top - thr) / 0.12f));
+                int pointed = r.cls == BLACK ? 0 : 2, round = r.cls == BLACK ? 3 : 1;
+                if (k > 0) sdist[pointed] += 0.16f * k;   // ด้านบนกว้าง: ไม่น่าใช่ดอกยอดแหลม
+                else sdist[round] -= 0.16f * k;           // ด้านบนแคบ: ไม่น่าใช่ดอกยอดกลม
+            }
+            int[] allowed = r.cls == BLACK ? new int[]{0, 3} : r.cls == RED ? new int[]{1, 2} : r.cls == BLUE ? new int[]{2} : new int[]{3};
+            for (int a : allowed) {
+                if (sdist[a] < sd) { altD = sd; alt = suit; sd = sdist[a]; suit = a; }
+                else if (sdist[a] < altD) { altD = sdist[a]; alt = a; }
+            }
+            if (DBG != null) DBG.add(String.format("  suit %d sd=%.2f top=%.2f cls=%d side=%b flip=%b sbox=%d,%d %dx%d", suit, sd, top, r.cls, bestSide, bestFlip, ax + best.x0, ay + best.y0, best.w(), best.h()));
             if (sd > (bestSide || split ? suitMax * 0.7f : suitMax)) continue;   // ดอกข้างตัวเลข: เข้มขึ้น (กันตัวหนังสือบนปุ่ม)
             Card c = new Card();
             c.rank = rank;
@@ -565,6 +676,7 @@ public final class PokerVision {
             c.h = y1 - y0 + 1;
             c.score = rd + sd + (bestFlip ? 0.05f : 0f);   // เห็นทั้งสองมุม: ใช้มุมบนซ้าย
             c.flip = bestFlip;
+            c.alt = altD - sd < 0.12f ? alt : -1;   // ใช้ดอกสำรองเฉพาะตอนที่สองดอกสูสีกัน
             if (c.score > totalMax) continue;
             c.lf = rf;
             c.la = ra;
