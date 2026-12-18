@@ -199,6 +199,8 @@ public final class CardGames {
     }
 
     /** จัดชุดให้ได้แต้มลงมากที่สุด: คืน [แต้มที่ลงได้, mask ที่ลง] */
+    static int handMask = -1;
+
     static int[] bestMelds(int[] cards, int mustIdx) {
         int n = cards.length;
         List<Integer> ms = melds(cards);
@@ -228,11 +230,12 @@ public final class CardGames {
             if (pick[mask] != 0) { used |= pick[mask]; mask &= ~pick[mask]; }
             else mask &= ~(1 << low);
         }
-        if (mustIdx >= 0 && (used & (1 << mustIdx)) == 0) {
+        if (mustIdx >= 0) {
             // ใบที่เก็บต้องลงทันที: หาชุดที่มีใบนี้แล้วจัดส่วนที่เหลือ
             int bestV = Integer.MIN_VALUE, bestU = 0;
             for (int m : ms) {
                 if ((m & (1 << mustIdx)) == 0) continue;
+                if (Integer.bitCount(m & handMask) < 2) continue;   // ใบที่เก็บต้องลงคู่กับไพ่ในมืออย่างน้อย 2 ใบ
                 int rest = full & ~m;
                 int v = best[rest];
                 for (int i = 0; i < n; i++) if ((m & (1 << i)) != 0) v += dummyValue(cards[i]);
@@ -299,7 +302,26 @@ public final class CardGames {
         }
         // ต้นเกมกองทิ้งมีใบเดียว (หัว): แถวบนสุดที่มีใบเดียว
         if (best == null && !rows.isEmpty() && rows.get(0).size() == 1) best = rows.get(0);
+        // เกมนี้วางกองทิ้งใบใหญ่กว่าชุดบนโต๊ะ: ถ้าแถวที่เลือกขนาดพอ ๆ กับแถวอื่น น่าจะเป็นชุดที่อ่านไม่ครบ
+        if (best != null) {
+            float bh = medianH(best);
+            int smaller = 0, similar = 0;
+            for (List<PokerVision.Card> row : rows) {
+                if (row == best) continue;
+                float h = medianH(row);
+                if (h < 0.8f * bh) smaller++;
+                else if (h < 1.2f * bh) similar++;
+            }
+            if (similar > 0 && smaller == 0) best = null;
+        }
         return best;
+    }
+
+    private static float medianH(List<PokerVision.Card> row) {
+        float[] h = new float[row.size()];
+        for (int i = 0; i < h.length; i++) h[i] = row.get(i).h;
+        java.util.Arrays.sort(h);
+        return h[h.length / 2];
     }
 
     /** แบ่งแถวชุดบนโต๊ะเป็นชุด ๆ ตามช่องว่าง แล้วเติมใบที่อ่านไม่ออกจากรูปแบบของชุด (ตอง/เรียง) */
@@ -416,7 +438,7 @@ public final class CardGames {
 
     /** ใบ c ฝากเข้าชุด m ได้ไหม (ตองยังไม่ครบ 4 / ต่อหัวหรือท้ายเรียงดอกเดียวกัน) */
     private static boolean canLay(int c, int[] m) {
-        if (m.length == 0) return false;
+        if (m.length < 2) return false;   // อ่านได้ใบเดียว ไม่รู้ว่าเป็นตองหรือเรียง
         boolean set = true;
         for (int x : m) if ((x >> 2) != (m[0] >> 2)) set = false;
         if (set) return m.length < 4 && (c >> 2) == (m[0] >> 2);
@@ -470,7 +492,9 @@ public final class CardGames {
             int[] all = new int[hand.length + take];
             System.arraycopy(hand, 0, all, 0, hand.length);
             System.arraycopy(pile, i, all, hand.length, take);
+            handMask = (1 << hand.length) - 1;
             int[] res = bestMelds(all, hand.length);
+            handMask = -1;
             if (res[0] < 0) continue;
             int left = 0;
             for (int k = 0; k < all.length; k++) if ((res[1] & (1 << k)) == 0) left += dummyValue(all[k]);
@@ -487,17 +511,21 @@ public final class CardGames {
         }
         int[] after = hand, afterRes = cur;
         if (bestI >= 0) {
-            sb.append("เก็บ ").append(n(pile[bestI]));
-            if (pile.length - bestI > 1) sb.append(" (ได้ ").append(pile.length - bestI).append(" ใบ)");
+            sb.append("① เก็บ ").append(n(pile[bestI]));
+            if (pile.length - bestI > 1) {
+                List<Integer> got = new ArrayList<>();
+                for (int k = bestI; k < pile.length; k++) got.add(pile[k]);
+                sb.append(" (ได้มาด้วย ").append(names(got.subList(1, got.size()))).append(")");
+            }
             if (pile[bestI] == head) sb.append(" เกิดหัว +50");
             after = bestCards;
             afterRes = bestRes;
-        } else sb.append("จั่วกอง");
+        } else sb.append("① จั่วกอง (ไม่มีใบในกองที่ลงคู่กับไพ่ในมือได้)");
         // 2) ลงชุด
         List<Integer> melded = new ArrayList<>(), rest = new ArrayList<>();
         for (int k = 0; k < after.length; k++) ((afterRes[1] & (1 << k)) != 0 ? melded : rest).add(after[k]);
         int meldPts = afterRes[0];
-        if (!melded.isEmpty()) sb.append(" · ลง ").append(names(melded)).append(" (+").append(meldPts).append(")");
+        if (!melded.isEmpty()) sb.append(" · ② ลง ").append(names(melded)).append(" (+").append(meldPts).append(")");
         // 3) ฝากเข้าชุดบนโต๊ะ (รวมชุดที่เพิ่งลง) ไล่ฝากแต้มสูงก่อน
         List<int[]> ms = new ArrayList<>(table);
         List<Integer> laid = new ArrayList<>();
@@ -526,10 +554,11 @@ public final class CardGames {
             layPts -= dummyValue(low) + ((low == SPETO_2C || low == SPETO_QS) ? 50 : 0);
             rest.add(low);
         }
-        if (!laid.isEmpty()) sb.append(" · ฝาก ").append(names(laid)).append(" (+").append(layPts).append(")");
+        if (!laid.isEmpty()) sb.append(" · ③ ฝาก ").append(names(laid)).append(" (+").append(layPts).append(")");
         // 4) น็อค หรือ ทิ้งใบที่ปลอดภัยที่สุด
         if (rest.size() == 1) {
-            sb.append(" · น็อคได้! ทิ้ง ").append(n(rest.get(0))).append(" (+50)");
+            if (bestI >= 0) sb.append(" · ④ น็อค! ทิ้ง ").append(n(rest.get(0))).append(" (+50)");
+            else sb.append(" · ④ ถ้าใบที่จั่วมาลงหรือฝากได้ = น็อค! ทิ้ง ").append(n(rest.get(0))).append(" (+50) ถ้าไม่ได้ ทิ้งใบที่จั่วมา");
             return sb.toString();
         }
         if (rest.isEmpty()) return sb.append(" · ลงหมดแล้ว ต้องเหลือ 1 ใบไว้ทิ้งน็อค").toString();
@@ -548,7 +577,7 @@ public final class CardGames {
             for (int o : rest) if (o != c && neighbour(c, o)) s += 35;   // เก็บไว้รอเข้าชุด
             if (s < bestS) { bestS = s; bestD = c; why = w; }
         }
-        sb.append(" · ทิ้ง ").append(n(bestD));
+        sb.append(" · ④ ทิ้ง ").append(n(bestD));
         if (!why.isEmpty()) sb.append(" (ระวัง: ").append(why).append(")");
         int restPts = 0;
         for (int c : rest) if (c != bestD) restPts += dummyValue(c);

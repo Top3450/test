@@ -106,20 +106,20 @@ public class OverlayView extends View {
         if (pkBox == null) return;
         pkPaint.setStyle(Paint.Style.STROKE);
         pkPaint.setStrokeWidth(2.5f * dp);
-        float ts = 13f * dp;
-        tp.setTextSize(ts);
         for (int i = 0; i < pkBox.length; i++) {
             float[] b = pkBox[i];
             int col = b[4] > 0 ? 0xFFFF3DF0 : 0xFF00E5FF;
-            float pad = 3f * dp;
+            float pad = Math.max(3f * dp, b[3] * 0.18f);   // ห่างจากตัวอักษรพอ ไม่ให้ภาพที่จับรอบหน้าเห็นเส้นติดตัวเลข
             pkPaint.setColor(col);
             cv.drawRoundRect(new RectF(b[0] - pad, b[1] - pad, b[0] + b[2] + pad, b[1] + b[3] + pad), 4f * dp, 4f * dp, pkPaint);
-            // ป้ายชื่อไพ่ที่แอพอ่านได้ (ไว้เช็คว่าอ่านถูก) วางเหนือกรอบ
+            // ป้ายชื่อไพ่: วางใต้มุมไพ่ (บนตัวไพ่ใบเดียวกัน) ไม่ทับมุมไพ่แถวอื่น
             String t = pkLab[i];
-            float tw = tp.measureText(t) + 8f * dp, x = b[0] - pad, y = b[1] - pad - ts - 6f * dp;
-            cv.drawRoundRect(new RectF(x, y, x + tw, y + ts + 6f * dp), 4f * dp, 4f * dp, bg);
+            float ts = Math.max(9f * dp, Math.min(13f * dp, b[3] * 0.45f));
+            tp.setTextSize(ts);
+            float tw = tp.measureText(t) + 6f * dp, x = b[0] - pad, y = b[1] + b[3] + pad + 2f * dp;
+            cv.drawRoundRect(new RectF(x, y, x + tw, y + ts + 5f * dp), 4f * dp, 4f * dp, bg);
             tp.setColor(col);
-            cv.drawText(t, x + 4f * dp, y + ts, tp);
+            cv.drawText(t, x + 3f * dp, y + ts, tp);
         }
         tp.setColor(0xFFFFFFFF);
     }
@@ -332,8 +332,43 @@ public class OverlayView extends View {
      * แถบข้อความ: ห้ามทับกระดาน/โต๊ะเด็ดขาด (ภาพที่จับจากจอมีแถบนี้ด้วย ถ้าทับ แอพจะอ่านกระดานพลาดเอง)
      * ลองวางเหนือ > ใต้ > ข้างที่กว้างกว่า ถ้าที่ไม่พอ ย่อตัวอักษร/แบ่งเป็น 2 บรรทัด
      */
+    /** แถบข้อความไพ่: ตัดเป็นหลายบรรทัด แล้ววางในที่ที่ทับไพ่น้อยที่สุด */
+    private void drawPokerBanner(Canvas cv) {
+        float W = getWidth() + loc[0], H = getHeight() + loc[1], x0 = loc[0], y0 = loc[1];
+        float m = 8f * dp, maxW = Math.min((W - x0) * 0.5f, 460f * dp);
+        tp.setTextSize(15f * dp);
+        java.util.List<String> lines = new java.util.ArrayList<>();
+        String cur = "";
+        for (String part : banner.split(" · ")) {
+            String t = cur.isEmpty() ? part : cur + " · " + part;
+            if (!cur.isEmpty() && tp.measureText(t) + 24f * dp > maxW) { lines.add(cur); cur = part; }
+            else cur = t;
+        }
+        if (!cur.isEmpty()) lines.add(cur);
+        float lw = 0;
+        for (String ln : lines) lw = Math.max(lw, tp.measureText(ln));
+        float w = Math.min(lw + 24f * dp, W - x0 - 2 * m), lh = tp.getTextSize() * 1.35f, h = lh * lines.size() + 12f * dp;
+        float[] xs = {W - w - m, x0 + m, (x0 + W - w) / 2f}, ys = {y0 + m, (y0 + H - h) / 2f, H - h - m};
+        float bx = xs[0], by = ys[0], best = Float.MAX_VALUE;
+        for (float yy : ys)
+            for (float xx : xs) {
+                float ov = 0;
+                if (pkBox != null) for (float[] b : pkBox) {
+                    // ตัวไพ่ทั้งใบกว้าง/สูงกว่ามุมไพ่: กันพื้นที่ไว้ทั้งใบ
+                    float l = b[0] - 4f * dp, t = b[1] - 4f * dp, r = b[0] + b[2] * 2.6f, btm = b[1] + b[3] * 2.4f;
+                    float iw = Math.min(r, xx + w) - Math.max(l, xx), ih = Math.min(btm, yy + h) - Math.max(t, yy);
+                    if (iw > 0 && ih > 0) ov += iw * ih;
+                }
+                if (ov < best - 1) { best = ov; bx = xx; by = yy; }
+            }
+        cv.drawRoundRect(new RectF(bx, by, bx + w, by + h), 12f * dp, 12f * dp, bg);
+        float ty = by + 6f * dp + lh * 0.8f;
+        for (String ln : lines) { cv.drawText(ln, bx + 12f * dp, ty, tp); ty += lh; }
+    }
+
     private void drawBanner(Canvas cv) {
         if (banner == null) return;
+        if (pokerMode) { drawPokerBanner(cv); return; }
         float W = getWidth() + loc[0], H = getHeight() + loc[1];   // พิกัดจอจริง (วาดหลัง translate แล้ว)
         float x0 = loc[0], y0 = loc[1];
         float rl, rt, rr, rb;

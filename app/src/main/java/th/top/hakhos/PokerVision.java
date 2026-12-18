@@ -351,6 +351,7 @@ public final class PokerVision {
         int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
         int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b));
         if (mx - mn < 60) return (r * 3 + g * 6 + b) / 10 < 140 ? BLACK : 0;
+        if (mn > 125) return 0;   // สีอ่อน = พื้นไพ่ที่เกมไฮไลต์ (เขียว/ชมพู/เหลือง) ไม่ใช่หมึก
         if (r > g + 50 && r > b + 50) return RED;
         if (b > r + 40 && b > g + 15 && g < 170) return BLUE;   // ไม่นับสีฟ้าอ่อนของกรอบที่แอพวาดเอง
         if (g > r + 30 && g > b + 15) return GREEN;
@@ -361,7 +362,8 @@ public final class PokerVision {
         int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
         int mx = Math.max(r, Math.max(g, b)), mn = Math.min(r, Math.min(g, b));
         if (mn >= 150 && mx - mn <= 60) return true;   // ขาว/ครีม/เทาอ่อน
-        return r >= 215 && g >= 195 && b >= 110 && b < g && g <= r;   // ไพ่ที่เกมไฮไลต์สีเหลืองอ่อน
+        // ไพ่ที่เกมไฮไลต์เป็นสีอ่อน (เหลือง เขียว ชมพู ฟ้า): สว่างมาก ไม่จัด
+        return mx >= 215 && mn >= 130 && mx - mn <= 115;
     }
 
     private static final class Blob {
