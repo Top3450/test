@@ -414,8 +414,10 @@ public class CaptureService extends Service {
         } finally {
             img.close();
         }
-        boolean pokdeng = sp.getInt("mode", 0) == 5;
+        final int gmode = sp.getInt("mode", 0);
+        boolean pokdeng = gmode == 5;
         if (pokdeng) markPokDengHand(r);
+        if (gmode >= 6) markRows(r);
         final float[][] boxes = new float[r.all.size()][];
         final String[] labs = new String[r.all.size()];
         for (int i = 0; i < boxes.length; i++) {
@@ -444,6 +446,41 @@ public class CaptureService extends Service {
             return;
         }
         pkShown = sig;
+        if (gmode >= 6) {
+            if (r.hand.isEmpty()) {
+                pkBanner = "ยังไม่เห็นไพ่ในมือ (แถวล่างสุด)";
+                final String b = pkBanner;
+                ui.post(() -> overlay.setPoker(fr, boxes, labs, b, ar));
+                return;
+            }
+            final int[] mh = new int[r.hand.size()];
+            for (int i = 0; i < mh.length; i++) mh[i] = r.hand.get(i).card();
+            // ไพ่อื่นบนโต๊ะ: แถวที่ใกล้กลางจอที่สุด = กองทิ้ง (เรียงซ้ายเก่า → ขวาใหม่) ที่เหลือ = ชุดที่ลงแล้ว
+            java.util.List<java.util.List<PokerVision.Card>> rws = CardGames.rows(r.board);
+            float midY = fr != null ? fr[1] + fr[3] / 2f : (sh > 0 ? sh / 2f : 540);
+            java.util.List<PokerVision.Card> pileRow = null;
+            for (java.util.List<PokerVision.Card> row : rws)
+                if (pileRow == null || Math.abs(row.get(0).y - midY) < Math.abs(pileRow.get(0).y - midY)) pileRow = row;
+            final int[] pile = new int[pileRow == null ? 0 : pileRow.size()];
+            for (int i = 0; i < pile.length; i++) pile[i] = pileRow.get(i).card();
+            java.util.List<Integer> tb = new java.util.ArrayList<>();
+            for (java.util.List<PokerVision.Card> row : rws) if (row != pileRow) for (PokerVision.Card c : row) tb.add(c.card());
+            final int[] table = new int[tb.size()];
+            for (int i = 0; i < table.length; i++) table[i] = tb.get(i);
+            final int[] seenAll = new int[r.board.size()];
+            for (int i = 0; i < seenAll.length; i++) seenAll[i] = r.board.get(i).card();
+            final int opp = Math.max(1, sp.getInt("pkOpp", 1));
+            final long g = ++pkGen;
+            exec.submit(() -> {
+                String text = gmode == 6
+                        ? CardGames.kangAdvice(mh, pile.length > 0 ? pile[pile.length - 1] : -1, seenAll, opp, new java.util.Random())
+                        : CardGames.dummyAdvice(mh, pile, table, true);
+                if (g != pkGen) return;
+                pkBanner = text;
+                ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
+            });
+            return;
+        }
         if (pokdeng) {
             if (r.hand.size() < 2) {
                 pkBanner = r.all.isEmpty() ? "ยังไม่เห็นไพ่หงาย" : "ยังไม่เห็นไพ่ของเรา 2–3 ใบ";
@@ -483,6 +520,19 @@ public class CaptureService extends Service {
             pkBanner = text;
             ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
         });
+    }
+
+    /** แคง/ดัมมี่: แถวล่างสุด = ไพ่ในมือ ที่เหลือ = ไพ่บนโต๊ะ */
+    private static void markRows(PokerVision.Read r) {
+        r.hand.clear();
+        r.board.clear();
+        java.util.List<java.util.List<PokerVision.Card>> rws = CardGames.rows(r.all);
+        for (PokerVision.Card c : r.all) c.hand = false;
+        if (rws.isEmpty()) return;
+        java.util.List<PokerVision.Card> hand = rws.get(rws.size() - 1);
+        for (PokerVision.Card c : hand) c.hand = true;
+        r.hand.addAll(hand);
+        for (java.util.List<PokerVision.Card> row : rws) if (row != hand) r.board.addAll(row);
     }
 
     /** ป๊อกเด้ง: ไพ่ของเรา = กลุ่ม 2–3 ใบล่างสุดที่อยู่ติดกัน */

@@ -1,0 +1,345 @@
+package th.top.hakhos;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Random;
+
+/** ไพ่แคง และ ดัมมี่ (กติกามาตรฐานไทย) ไพ่ = rank*4 + suit แบบ PokerEval: rank 0='2' .. 8='10', 9=J, 10=Q, 11=K, 12=A; suit 0♠ 1♥ 2♦ 3♣ */
+public final class CardGames {
+    private CardGames() {
+    }
+
+    private static String n(int c) {
+        return PokerEval.name(c);
+    }
+
+    private static String names(List<Integer> cs) {
+        StringBuilder sb = new StringBuilder();
+        for (int c : cs) sb.append(sb.length() > 0 ? " " : "").append(n(c));
+        return sb.toString();
+    }
+
+    /* ---------------- จัดแถวไพ่บนจอ ---------------- */
+
+    /** แบ่งไพ่เป็นแถว (ระดับเดียวกันและขนาดใกล้กัน) เรียงแถวจากบนลงล่าง ในแถวเรียงซ้ายไปขวา */
+    public static List<List<PokerVision.Card>> rows(List<PokerVision.Card> all) {
+        List<PokerVision.Card> left = new ArrayList<>(all);
+        Collections.sort(left, (p, q) -> Float.compare(p.y + p.h / 2, q.y + q.h / 2));
+        List<List<PokerVision.Card>> out = new ArrayList<>();
+        while (!left.isEmpty()) {
+            PokerVision.Card s = left.remove(0);
+            List<PokerVision.Card> row = new ArrayList<>();
+            row.add(s);
+            boolean grew = true;
+            while (grew) {
+                grew = false;
+                for (int i = 0; i < left.size(); i++) {
+                    PokerVision.Card c = left.get(i);
+                    for (PokerVision.Card o : row) {
+                        float h = Math.max(o.h, c.h);
+                        if (Math.abs((c.y + c.h / 2) - (o.y + o.h / 2)) <= 0.8f * h && Math.abs(c.x - o.x) <= 4f * h
+                                && Math.abs(c.h - o.h) <= 0.35f * h) {
+                            row.add(c);
+                            left.remove(i--);
+                            grew = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            Collections.sort(row, (p, q) -> Float.compare(p.x, q.x));
+            out.add(row);
+        }
+        Collections.sort(out, (a, b) -> Float.compare(a.get(0).y, b.get(0).y));
+        return out;
+    }
+
+    /* ======================= ไพ่แคง ======================= */
+    // แจก 5 ใบ แต้มรวมน้อยสุดชนะ · A=1, 2–10 ตามหน้า, J Q K = 10
+    // ตาเดิน: แคง (เปิดตัดสิน) / จั๋ว (จั่ว 1 แล้วทิ้ง 1 หรือทิ้งคู่แต้มเดียวกัน) / ไหล (ทิ้งใบแต้มเดียวกับใบที่คนก่อนหน้าเพิ่งทิ้ง ไม่ต้องจั่ว)
+
+    public static int kangValue(int c) {
+        int r = c >> 2;
+        if (r == 12) return 1;
+        if (r >= 8) return 10;
+        return r + 2;
+    }
+
+    public static int kangTotal(int[] h) {
+        int s = 0;
+        for (int c : h) s += kangValue(c);
+        return s;
+    }
+
+    /** โอกาสชนะถ้าแคงตอนนี้: สุ่มไพ่คู่แข่งจากไพ่ที่ยังไม่เห็น (คู่แข่งทิ้งใบแต้มสูงไปแล้ว จึงเก็บใบต่ำไว้) */
+    public static double kangCallWin(int[] hand, int[] seen, int opp, int oppCards, int iters, Random rnd) {
+        boolean[] used = new boolean[52];
+        for (int c : hand) used[c] = true;
+        for (int c : seen) if (c >= 0) used[c] = true;
+        int[] deck = new int[52];
+        int nd = 0;
+        for (int c = 0; c < 52; c++) if (!used[c]) deck[nd++] = c;
+        int mine = kangTotal(hand), take = Math.min(oppCards + 2, 5);
+        if (nd < opp * take) return 0.5;
+        int wins = 0;
+        int[] v = new int[5];
+        for (int it = 0; it < iters; it++) {
+            for (int i = 0; i < opp * take; i++) {
+                int j = i + rnd.nextInt(nd - i);
+                int t = deck[i];
+                deck[i] = deck[j];
+                deck[j] = t;
+            }
+            boolean win = true;
+            for (int o = 0; o < opp && win; o++) {
+                for (int k = 0; k < take; k++) v[k] = kangValue(deck[o * take + k]);
+                java.util.Arrays.sort(v, 0, take);
+                int s = 0;
+                for (int k = 0; k < oppCards; k++) s += v[k];
+                if (s <= mine) win = false;
+            }
+            if (win) wins++;
+        }
+        return wins / (double) iters;
+    }
+
+    public static String kangAdvice(int[] hand, int lastDiscard, int[] seen, int opp, Random rnd) {
+        StringBuilder sb = new StringBuilder("มือ");
+        for (int c : hand) sb.append(' ').append(n(c));
+        int tot = kangTotal(hand);
+        sb.append(" = ").append(tot).append(" แต้ม");
+        // ไหล
+        List<Integer> slide = new ArrayList<>();
+        if (lastDiscard >= 0) for (int c : hand) if ((c >> 2) == (lastDiscard >> 2)) slide.add(c);
+        // แคง
+        double p = kangCallWin(hand, seen, opp, hand.length, 20000, rnd);
+        // ทิ้งหลังจั๋ว: ใบเดียวที่แต้มสูงสุด หรือคู่/ตองแต้มเดียวกันที่รวมแล้วสูงกว่า
+        List<Integer> drop = new ArrayList<>();
+        int best = -1;
+        for (int r = 0; r < 13; r++) {
+            List<Integer> same = new ArrayList<>();
+            for (int c : hand) if ((c >> 2) == r) same.add(c);
+            if (same.isEmpty()) continue;
+            int s = 0;
+            for (int c : same) s += kangValue(c);
+            List<Integer> opt = same.size() >= 2 ? same : same.subList(0, 1);
+            int sv = same.size() >= 2 ? s : kangValue(same.get(0));
+            if (sv > best) {
+                best = sv;
+                drop = new ArrayList<>(opt);
+            }
+        }
+        sb.append(" · แคงตอนนี้ชนะ ~").append(Math.round(p * 100)).append("%");
+        if (p >= 0.6) sb.append(" → แคงเลย");
+        else if (!slide.isEmpty()) sb.append(" → ไหล ").append(names(slide)).append(" (ไม่ต้องจั่ว)");
+        else sb.append(" → จั๋ว");
+        if (hand.length >= 2) sb.append(" · ถ้าจั๋วแล้วทิ้ง ").append(names(drop));
+        return sb.toString();
+    }
+
+    /* ======================= ดัมมี่ ======================= */
+    // 2–9 = 5, 10–K = 10, A = 15, 2♣ และ Q♠ (สเปโต) = 50 · ชุด = ตอง 3–4 ใบ หรือเรียงดอกเดียวกัน 3 ใบขึ้นไป (A ต่อได้ทั้ง A-2-3 และ Q-K-A)
+    // เก็บจากกองได้ทุกใบ แต่ต้องเอาใบที่ทิ้งหลังจากนั้นมาด้วย และต้องลงใบที่เก็บเป็นชุดทันที
+
+    public static final int SPETO_2C = 3, SPETO_QS = 40;
+
+    public static int dummyValue(int c) {
+        if (c == SPETO_2C || c == SPETO_QS) return 50;
+        int r = c >> 2;
+        if (r == 12) return 15;
+        if (r >= 8) return 10;
+        return 5;
+    }
+
+    /** ตำแหน่งในลำดับเรียง: A = 0 หรือ 13 (ต่อได้สองฝั่ง), 2 = 1 .. K = 12 */
+    private static int seq(int c) {
+        int r = c >> 2;
+        return r == 12 ? 0 : r + 1;
+    }
+
+    /** ชุดทั้งหมดที่ทำได้จากไพ่ชุดนี้ (bitmask ของตำแหน่งใน cards) */
+    private static List<Integer> melds(int[] cards) {
+        int n = cards.length;
+        List<Integer> out = new ArrayList<>();
+        for (int r = 0; r < 13; r++) {
+            List<Integer> idx = new ArrayList<>();
+            for (int i = 0; i < n; i++) if ((cards[i] >> 2) == r) idx.add(i);
+            if (idx.size() < 3) continue;
+            int k = idx.size();
+            for (int m = 0; m < (1 << k); m++) {
+                if (Integer.bitCount(m) < 3) continue;
+                int mask = 0;
+                for (int j = 0; j < k; j++) if ((m & (1 << j)) != 0) mask |= 1 << idx.get(j);
+                out.add(mask);
+            }
+        }
+        for (int s = 0; s < 4; s++) {
+            int[] at = new int[14];
+            java.util.Arrays.fill(at, -1);
+            for (int i = 0; i < n; i++) {
+                if ((cards[i] & 3) != s) continue;
+                int q = seq(cards[i]);
+                at[q] = i;
+                if (q == 0) at[13] = i;   // A สูง
+            }
+            for (int a = 0; a < 14; a++)
+                for (int b = a + 2; b < 14; b++) {
+                    int mask = 0;
+                    boolean ok = true;
+                    for (int q = a; q <= b; q++) {
+                        if (at[q] < 0) { ok = false; break; }
+                        mask |= 1 << at[q];
+                    }
+                    if (!ok) break;
+                    if (Integer.bitCount(mask) == b - a + 1) out.add(mask);
+                }
+        }
+        return out;
+    }
+
+    /** จัดชุดให้ได้แต้มลงมากที่สุด: คืน [แต้มที่ลงได้, mask ที่ลง] */
+    static int[] bestMelds(int[] cards, int mustIdx) {
+        int n = cards.length;
+        List<Integer> ms = melds(cards);
+        int full = (1 << n) - 1;
+        int[] best = new int[1 << n], pick = new int[1 << n];
+        java.util.Arrays.fill(best, Integer.MIN_VALUE);
+        best[0] = 0;
+        // best[mask] = แต้มลงสูงสุดจากไพ่ใน mask
+        for (int mask = 1; mask <= full; mask++) {
+            int low = Integer.numberOfTrailingZeros(mask);
+            int b = best[mask & ~(1 << low)];   // ใบนี้ไม่ลง
+            int p = 0;
+            for (int m : ms) {
+                if ((m & (1 << low)) == 0 || (m & mask) != m) continue;
+                int v = best[mask & ~m];
+                if (v == Integer.MIN_VALUE) continue;
+                for (int i = 0; i < n; i++) if ((m & (1 << i)) != 0) v += dummyValue(cards[i]);
+                if (v > b) { b = v; p = m; }
+            }
+            best[mask] = b;
+            pick[mask] = p;
+        }
+        // ไล่กลับหาว่าลงใบไหนบ้าง
+        int used = 0, mask = full;
+        while (mask != 0) {
+            int low = Integer.numberOfTrailingZeros(mask);
+            if (pick[mask] != 0) { used |= pick[mask]; mask &= ~pick[mask]; }
+            else mask &= ~(1 << low);
+        }
+        if (mustIdx >= 0 && (used & (1 << mustIdx)) == 0) {
+            // ใบที่เก็บต้องลงทันที: หาชุดที่มีใบนี้แล้วจัดส่วนที่เหลือ
+            int bestV = Integer.MIN_VALUE, bestU = 0;
+            for (int m : ms) {
+                if ((m & (1 << mustIdx)) == 0) continue;
+                int rest = full & ~m;
+                int v = best[rest];
+                for (int i = 0; i < n; i++) if ((m & (1 << i)) != 0) v += dummyValue(cards[i]);
+                if (v > bestV) {
+                    bestV = v;
+                    int u = m, mk = rest;
+                    while (mk != 0) {
+                        int low = Integer.numberOfTrailingZeros(mk);
+                        if (pick[mk] != 0) { u |= pick[mk]; mk &= ~pick[mk]; }
+                        else mk &= ~(1 << low);
+                    }
+                    bestU = u;
+                }
+            }
+            if (bestV == Integer.MIN_VALUE) return new int[]{-1, 0};
+            return new int[]{bestV, bestU};
+        }
+        return new int[]{best[full], used};
+    }
+
+    private static boolean neighbour(int a, int b) {
+        if ((a >> 2) == (b >> 2)) return true;
+        if ((a & 3) != (b & 3)) return false;
+        int d = Math.abs(seq(a) - seq(b));
+        int da = Math.abs((seq(a) == 0 ? 13 : seq(a)) - (seq(b) == 0 ? 13 : seq(b)));
+        return Math.min(d, da) <= 2;
+    }
+
+    /** ใบนี้ต่อชุดบนโต๊ะได้ไหม (ตองเดียวกัน หรือหัว/ท้ายเรียง) */
+    private static boolean fitsTable(int c, int[] table) {
+        for (int t : table) {
+            if ((t >> 2) == (c >> 2)) return true;
+            if ((t & 3) == (c & 3)) {
+                int d = Math.abs(seq(t) - seq(c)), da = Math.abs((seq(t) == 0 ? 13 : seq(t)) - (seq(c) == 0 ? 13 : seq(c)));
+                if (Math.min(d, da) == 1) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * hand = ไพ่ในมือ, pile = กองทิ้งเรียงจากเก่า→ใหม่ (ใบแรกคือหัวถ้ายังไม่มีใครเก็บ), table = ไพ่ที่ลงบนโต๊ะแล้ว
+     */
+    public static String dummyAdvice(int[] hand, int[] pile, int[] table, boolean headInPile) {
+        StringBuilder sb = new StringBuilder();
+        int handPts = 0;
+        for (int c : hand) handPts += dummyValue(c);
+        int[] cur = hand.length <= 14 ? bestMelds(hand, -1) : new int[]{0, 0};
+        int head = headInPile && pile.length > 0 ? pile[0] : -1;
+        // 1) เก็บจากกอง: ใบที่ i (เอาใบที่ใหม่กว่ามาด้วย) ต้องลงได้ทันที
+        int bestGain = 0, bestI = -1;
+        int[] bestRes = null;
+        int[] bestCards = null;
+        for (int i = 0; i < pile.length; i++) {
+            int take = pile.length - i;
+            if (hand.length + take > 14) continue;
+            int[] all = new int[hand.length + take];
+            System.arraycopy(hand, 0, all, 0, hand.length);
+            System.arraycopy(pile, i, all, hand.length, take);
+            int[] res = bestMelds(all, hand.length);
+            if (res[0] < 0) continue;
+            int left = 0;
+            for (int k = 0; k < all.length; k++) if ((res[1] & (1 << k)) == 0) left += dummyValue(all[k]);
+            int gain = (res[0] - cur[0]) - (left - (handPts - cur[0])) / 2;
+            if (pile[i] == head) gain += 50;   // เกิดหัว
+            if (gain > bestGain) {
+                bestGain = gain;
+                bestI = i;
+                bestRes = res;
+                bestCards = all;
+            }
+        }
+        int[] after = hand;
+        int[] afterRes = cur;
+        if (bestI >= 0) {
+            sb.append("เก็บ ").append(n(pile[bestI]));
+            if (pile.length - bestI > 1) sb.append(" (ได้ ").append(pile.length - bestI).append(" ใบ)");
+            if (pile[bestI] == head) sb.append(" (ถ้ายังเป็นหัว = เกิดหัว +50)");
+            after = bestCards;
+            afterRes = bestRes;
+        } else sb.append("จั่วกอง");
+        // 2) ลงชุด
+        List<Integer> melded = new ArrayList<>(), rest = new ArrayList<>();
+        for (int k = 0; k < after.length; k++) ((afterRes[1] & (1 << k)) != 0 ? melded : rest).add(after[k]);
+        if (!melded.isEmpty()) sb.append(" · ลง ").append(names(melded)).append(" (+").append(afterRes[0]).append(")");
+        // 3) ทิ้ง: ใบที่เสี่ยงน้อยและไม่ช่วยมือ (สเปโต/ปี้หัว/ต่อโต๊ะได้/เต็มกับใบบนกอง = อันตราย)
+        int top = pile.length > 0 ? pile[pile.length - 1] : -1;
+        int bestD = -1;
+        double bestS = Double.MAX_VALUE;
+        for (int c : rest) {
+            double s = -0.3 * dummyValue(c);
+            if (c == SPETO_2C || c == SPETO_QS) s += 200;
+            if (head >= 0 && neighbour(c, head)) s += 60;
+            if (fitsTable(c, table)) s += 40;
+            if (top >= 0 && neighbour(c, top)) s += 40;
+            for (int o : rest) if (o != c && neighbour(c, o)) s += 25;   // เก็บไว้รอเป็นชุด
+            if (s < bestS) { bestS = s; bestD = c; }
+        }
+        if (rest.size() == 1) sb.append(" · น็อคได้! ทิ้ง ").append(n(rest.get(0)));
+        else if (rest.isEmpty()) sb.append(" · ลงหมดแล้ว (ต้องเหลือใบทิ้งน็อค)");
+        else if (bestD >= 0) {
+            sb.append(" · ทิ้ง ").append(n(bestD));
+            if (rest.size() == 2) sb.append(" (เหลือ 1 ใบรอน็อค)");
+        }
+        int restPts = 0;
+        for (int c : rest) restPts += dummyValue(c);
+        sb.append(" · ค้างมือ ").append(restPts).append(" แต้ม");
+        return sb.toString();
+    }
+}
