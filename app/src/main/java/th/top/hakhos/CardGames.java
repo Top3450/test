@@ -204,7 +204,7 @@ public final class CardGames {
     /** น้ำหนักการตัดสินใจดัมมี่ (เทรนจากการเล่นจำลอง) */
     public static final double[] DW = {0.667, 50, 50, 0.4, 0.9, 300, 120, 120, 25, 20, 50, 10, 30, 45, 0.5, -10};   // เทรน 1000 เกม: เก็บจากกองง่ายขึ้นเล็กน้อย
     public static final ThreadLocal<double[]> DWT = ThreadLocal.withInitial(DW::clone);
-    public static boolean NO_ROLLOUT, PICK_ROLLOUT = true, NO_INFER;
+    public static boolean NO_ROLLOUT, PICK_ROLLOUT = true, NO_INFER, NO_CRN;
     public static int MAX_CANDS = 4;
 
     public static int lastPick() { return TLS.get()[1]; }
@@ -539,6 +539,8 @@ public final class CardGames {
         return false;
     }
 
+    private static final long CRN_SEED = 0x5eed_0000L;
+
     /** โอกาสชนะตานี้มีค่าเท่ากับกี่แต้ม (ยิ่งนำยิ่งเล่นเซฟ ยิ่งตามยิ่งเล่นเสี่ยง) */
     public static double WIN_K = 30;
 
@@ -554,7 +556,11 @@ public final class CardGames {
         if (np <= need) return 0;
         DummySim.Ctx x = base.copy();
         double sum = 0, wins = 0;
+        // สุ่มแบบจับคู่: ทุกทางเลือกเจอไพ่ชุดเดียวกันในรอบที่เท่ากัน เทียบกันแฟร์ขึ้น (ความคลาดเคลื่อนลดลงมาก)
+        int[] pristine = java.util.Arrays.copyOf(pool, np);
+        if (!NO_CRN) pool = new int[np];
         for (int sIt = 0; sIt < samples; sIt++) {
+            if (!NO_CRN) { System.arraycopy(pristine, 0, pool, 0, np); rnd.setSeed(CRN_SEED + sIt); }
             List<Integer> h = new ArrayList<>();
             List<int[]> tbl = new ArrayList<>(table);
             int n = np;
@@ -847,6 +853,7 @@ public final class CardGames {
         int cands = Math.min(MAX_CANDS, order.length), samples = NO_ROLLOUT ? 0 : 250;
         java.util.Random rnd = new java.util.Random(12345);
         double[] evs = new double[cands], winP = new double[cands];
+        int[] pristine = java.util.Arrays.copyOf(pool, np), work = new int[np];
         boolean[] simd = new boolean[cands];
         double minEv = Double.MAX_VALUE;
         for (int oi = 0; oi < cands; oi++) {
@@ -858,7 +865,8 @@ public final class CardGames {
                 bc.pickProb = mem != null ? mem.pickProb(c) : 0.8;
                 double ev = 0, wn = 0;
                 for (int sIt = 0; sIt < samples; sIt++) {
-                    double r = DummySim.rollout(keep, c, pool, np, ms, bc, rnd);
+                    if (!NO_CRN) { System.arraycopy(pristine, 0, work, 0, np); rnd.setSeed(CRN_SEED + sIt); }
+                    double r = DummySim.rollout(keep, c, NO_CRN ? pool : work, np, ms, bc, rnd);
                     ev += r;
                     wn += r > 0 ? 1 : r == 0 ? 0.5 : 0;
                 }
@@ -897,7 +905,8 @@ public final class CardGames {
                 hc.pickProb = mem != null ? mem.pickProb(d) : 0.8;
                 double ev = 0, wn = 0;
                 for (int sIt = 0; sIt < samples; sIt++) {
-                    double r = DummySim.rollout(hh, d, pool, np, table, hc, rnd);
+                    if (!NO_CRN) { System.arraycopy(pristine, 0, work, 0, np); rnd.setSeed(CRN_SEED + sIt); }
+                    double r = DummySim.rollout(hh, d, NO_CRN ? pool : work, np, table, hc, rnd);
                     ev += r;
                     wn += r > 0 ? 1 : r == 0 ? 0.5 : 0;
                 }
