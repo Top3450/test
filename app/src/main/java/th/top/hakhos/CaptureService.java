@@ -672,6 +672,9 @@ public class CaptureService extends Service {
             all[board.length] = hand[0];
             all[board.length + 1] = hand[1];
             if (all.length >= 5) sb.append(" · ได้ ").append(PokerEval.handName(PokerEval.eval(all, all.length)));
+            String dz = PokerEval.danger(hand, board), dr = PokerEval.draws(hand, board);
+            if (!dz.isEmpty()) sb.append(" · ").append(dz);
+            if (!dr.isEmpty()) sb.append(" · ").append(dr);
         }
         double ratio = e * (opp + 1);   // เทียบส่วนแบ่งเฉลี่ยถ้าทุกคนเท่ากัน
         String act = e >= 0.7 || ratio >= 2.0 ? "เพิ่มหนัก (2/3 ถึงเต็มกอง)"

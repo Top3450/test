@@ -132,4 +132,97 @@ public final class PokerEval {
         }
         return sum / iters;
     }
+
+    private static int[] join(int[] a, int[] b, int extra) {
+        int[] r = new int[a.length + b.length + extra];
+        System.arraycopy(a, 0, r, 0, a.length);
+        System.arraycopy(b, 0, r, a.length, b.length);
+        return r;
+    }
+
+    /**
+     * ดรอว์: ใบที่ยังไม่เห็นที่ทำให้มือเราดีขึ้นจริง (ต้องใช้ไพ่ในมือเรา ไม่ใช่ไพ่กลางดีขึ้นเองที่ทุกคนได้ด้วย)
+     * คืนข้อความ เช่น "รอ ฟลัช 9 · สเตรท 6 (15 ใบ) เข้าถึงริเวอร์ ~54%" หรือ "" ถ้าไม่มี
+     */
+    public static String draws(int[] hand, int[] board) {
+        if (board.length != 3 && board.length != 4) return "";
+        boolean[] seen = new boolean[52];
+        for (int c : hand) seen[c] = true;
+        for (int c : board) seen[c] = true;
+        int[] me = join(hand, board, 1), bd = join(board, new int[0], 1);
+        int cur = eval(me, me.length - 1) >> 20;
+        int fl = 0, st = 0, fh = 0, tp = 0, outs = 0;
+        for (int c = 0; c < 52; c++) {
+            if (seen[c]) continue;
+            me[me.length - 1] = c;
+            bd[bd.length - 1] = c;
+            int cat = eval(me, me.length) >> 20, bcat = eval(bd, bd.length) >> 20;
+            if (cat <= cur || cat <= bcat) continue;
+            boolean pairsHole = (c >> 2) == (hand[0] >> 2) || (c >> 2) == (hand[1] >> 2);
+            if (cat == 5 || cat == 8) fl++;
+            else if (cat == 4) st++;
+            else if (cat >= 6) fh++;
+            else if (cat >= 2 && pairsHole) tp++;
+            else continue;
+            outs++;
+        }
+        if (outs == 0) return "";
+        int unseen = 52 - hand.length - board.length;
+        double p = board.length == 3 ? 1 - (unseen - outs) * (double) (unseen - outs - 1) / (unseen * (double) (unseen - 1)) : outs / (double) unseen;
+        StringBuilder sb = new StringBuilder("รอ");
+        if (fl > 0) sb.append(" ฟลัช ").append(fl);
+        if (st > 0) sb.append(fl > 0 ? " ·" : "").append(" สเตรท ").append(st);
+        if (fh > 0) sb.append(fl + st > 0 ? " ·" : "").append(" ฟูลเฮาส์+ ").append(fh);
+        if (tp > 0) sb.append(fl + st + fh > 0 ? " ·" : "").append(" ตอง/สองคู่ ").append(tp);
+        sb.append(" (").append(outs).append(" ใบ) เข้า").append(board.length == 3 ? "ภายในริเวอร์" : "ริเวอร์").append(" ~").append(Math.round(p * 100)).append('%');
+        return sb.toString();
+    }
+
+    /**
+     * ไพ่คู่แข่ง 2 ใบที่ชนะเราได้ตอนนี้ คิดเป็น % ของทุกคู่ที่เป็นไปได้ (เทียบคู่แข่ง 1 คน) และไพ่กลางที่น่ากลัว
+     */
+    public static String danger(int[] hand, int[] board) {
+        if (board.length < 3) return "";
+        boolean[] seen = new boolean[52];
+        for (int c : hand) seen[c] = true;
+        for (int c : board) seen[c] = true;
+        int[] me = join(hand, board, 0);
+        int my = eval(me, me.length), cat = my >> 20;
+        int[] op = join(new int[2], board, 0);
+        int beat = 0, tot = 0;
+        for (int a = 0; a < 52; a++) {
+            if (seen[a]) continue;
+            for (int b = a + 1; b < 52; b++) {
+                if (seen[b]) continue;
+                op[0] = a;
+                op[1] = b;
+                tot++;
+                if (eval(op, op.length) > my) beat++;
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        if (beat == 0) sb.append("ไม่มีไพ่ไหนชนะเราได้ (มือสุด)");
+        else {
+            double f = beat / (double) tot;
+            sb.append("ไพ่ที่ชนะเราได้ ").append(f < 0.01 ? "<1" : String.valueOf(Math.round(f * 100))).append("% ของมือคู่แข่ง");
+        }
+        // ไพ่กลางที่น่ากลัว (ถ้าเรายังไม่มีมือที่ดีกว่านั้น)
+        int[] sc = new int[4];
+        int ranks = 0;
+        boolean paired = false;
+        for (int c : board) {
+            sc[c & 3]++;
+            if ((ranks & (1 << (c >> 2))) != 0) paired = true;
+            ranks |= 1 << (c >> 2);
+        }
+        int maxS = 0;
+        for (int v : sc) maxS = Math.max(maxS, v);
+        boolean strRisk = false;
+        int rk = (ranks << 1) | ((ranks >> 12) & 1);   // A ต่อได้ทั้งหัว (เหนือ K) และท้าย (ใต้ 2)
+        for (int lo = 0; lo + 5 <= 14; lo++) if (Integer.bitCount(rk & (31 << lo)) >= 3) strRisk = true;
+        if (cat < 5 && maxS >= 3) sb.append(" · ระวังฟลัช (ไพ่กลางดอกเดียวกัน ").append(maxS).append(" ใบ)");
+        if (cat < 6 && paired && cat >= 1) sb.append(" · ระวังฟูลเฮาส์ (ไพ่กลางมีคู่)");
+        if (cat < 4 && strRisk) sb.append(" · ระวังสเตรท");
+        return sb.toString();
+    }
 }
