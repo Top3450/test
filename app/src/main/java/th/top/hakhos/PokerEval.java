@@ -225,4 +225,78 @@ public final class PokerEval {
         if (cat < 4 && strRisk) sb.append(" · ระวังสเตรท");
         return sb.toString();
     }
+
+    /** ไพ่เริ่ม 169 แบบ เรียงตามโอกาสชนะ (คิดล่วงหน้า): ค่า = อยู่ท็อปกี่ ‰ ของไพ่เริ่มทั้งหมด */
+    private static final short[] PF_PCT = {493,1000,991,973,982,964,903,855,780,698,590,489,327,937,374,955,925,946,934,913,822,735,662,541,440,282,916,876,255,888,873,864,846,807,710,623,529,407,264,891,825,783,127,834,795,771,744,686,599,474,392,220,894,837,786,725,92,762,722,677,614,560,465,351,229,879,810,753,701,638,39,653,632,572,505,419,297,181,813,798,750,668,635,578,32,551,514,452,370,273,169,747,713,689,644,581,520,443,27,428,360,309,199,122,665,641,605,602,532,477,398,336,23,318,247,160,87,563,575,517,480,456,395,339,300,190,18,211,139,78,496,431,410,383,377,333,288,238,184,142,14,113,66,380,342,330,285,250,232,202,148,104,101,69,9,51,235,187,172,145,151,130,98,95,57,54,42,35,5};
+
+    private static int classId(int c1, int c2) {
+        int a = c1 >> 2, b = c2 >> 2, hi = Math.max(a, b), lo = Math.min(a, b);
+        if (hi == lo) return hi * 13 + hi;
+        return (c1 & 3) == (c2 & 3) ? hi * 13 + lo : lo * 13 + hi;
+    }
+
+    /** ไพ่เริ่มอยู่ท็อปกี่ % (0.5 = ดีสุด, 100 = แย่สุด) */
+    public static double preflopTop(int c1, int c2) {
+        return PF_PCT[classId(c1, c2)] / 10.0;
+    }
+
+    /**
+     * โอกาสชนะ เมื่อคู่แข่งที่ยังอยู่ถือไพ่เริ่มในท็อป top (0–1) เท่านั้น (1 = ถือมั่วได้ทุกแบบ)
+     * บอทที่ตามมาถึงไพ่กลางมักมีไพ่ดีกว่าสุ่ม เลยต้องคิดแบบนี้ ไม่งั้นจะประเมินตัวเองสูงเกิน
+     */
+    public static double equityRange(int[] hand, int[] board, int opp, int iters, Random rnd, double top) {
+        if (top >= 0.999) return equity(hand, board, opp, iters, rnd);
+        int lim = (int) Math.round(top * 1000);
+        boolean[] used = new boolean[52];
+        for (int c : hand) used[c] = true;
+        for (int c : board) used[c] = true;
+        int[] deck = new int[52];
+        int nd = 0;
+        for (int c = 0; c < 52; c++) if (!used[c]) deck[nd++] = c;
+        int needBoard = 5 - board.length;
+        int[] me = new int[7], other = new int[7];
+        double sum = 0;
+        for (int it = 0; it < iters; it++) {
+            int k = 0;
+            // มือคู่แข่ง: สุ่มจนได้ไพ่ในช่วงที่กำหนด (ลองได้ 60 ครั้ง)
+            int[][] oh = new int[opp][2];
+            for (int o = 0; o < opp; o++) {
+                int i1 = k, i2 = k + 1;
+                for (int tries = 0; tries < 60; tries++) {
+                    int j1 = k + rnd.nextInt(nd - k), j2 = k + rnd.nextInt(nd - k - 1);
+                    if (j2 >= j1) j2++;
+                    if (PF_PCT[classId(deck[j1], deck[j2])] <= lim || tries == 59) {
+                        int t = deck[k]; deck[k] = deck[j1]; deck[j1] = t;
+                        if (j2 == k) j2 = j1;
+                        t = deck[k + 1]; deck[k + 1] = deck[j2]; deck[j2] = t;
+                        break;
+                    }
+                }
+                oh[o][0] = deck[i1];
+                oh[o][1] = deck[i2];
+                k += 2;
+            }
+            for (int i = 0; i < needBoard; i++) {
+                int j = k + i + rnd.nextInt(nd - k - i);
+                int t = deck[k + i]; deck[k + i] = deck[j]; deck[j] = t;
+            }
+            int q = 0;
+            for (int c : board) { me[q] = c; other[q] = c; q++; }
+            for (int i = 0; i < needBoard; i++) { me[q] = deck[k + i]; other[q] = deck[k + i]; q++; }
+            me[5] = hand[0];
+            me[6] = hand[1];
+            int mine = eval(me, 7);
+            boolean lose = false;
+            int ties = 0;
+            for (int o = 0; o < opp && !lose; o++) {
+                other[5] = oh[o][0];
+                other[6] = oh[o][1];
+                int v = eval(other, 7);
+                if (v > mine) lose = true;
+                else if (v == mine) ties++;
+            }
+            if (!lose) sum += 1.0 / (ties + 1);
+        }
+        return sum / iters;
+    }
 }

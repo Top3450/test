@@ -71,6 +71,8 @@ public class MainActivity extends Activity {
         root.addView(spinner(new String[]{"หมากฮอส", "หมากรุกไทย", "หมากรุกสากล", "สนุกเกอร์ / พูล", "โป๊กเกอร์ (เท็กซัสโฮลเด็ม)", "ป๊อกเด้ง", "ไพ่แคง", "ดัมมี่"}, "mode", new int[]{0, 1, 2, 3, 4, 5, 6, 7}, 0));
         root.addView(label("โป๊กเกอร์/แคง: จำนวนคู่แข่ง"));
         root.addView(spinner(new String[]{"1 คน", "2 คน", "3 คน", "4 คน", "5 คน", "6 คน", "7 คน", "8 คน"}, "pkOpp", new int[]{1, 2, 3, 4, 5, 6, 7, 8}, 1));
+        root.addView(label("โป๊กเกอร์: สไตล์บอท (บอทที่ตามมาถึงไพ่กลางถือไพ่ดีแค่ไหน)"));
+        root.addView(spinner(new String[]{"ตามมั่ว (ถือไพ่อะไรก็ได้)", "ปกติ", "เล่นแน่น (ตามเฉพาะไพ่ดี)"}, "pkStyle", new int[]{0, 1, 2}, 1));
         root.addView(label("ดัมมี่: จำนวนบอท (ใช้เมื่อแอพนับเองไม่ได้)"));
         root.addView(spinner(new String[]{"1 ตัว", "2 ตัว", "3 ตัว"}, "dmBots", new int[]{1, 2, 3}, 1));
         check(root, "ดัมมี่: มีน็อคมืด / น็อคสี (โบนัสน็อค ×2)", "dmDark", false);

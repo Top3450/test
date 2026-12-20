@@ -591,9 +591,16 @@ public class CaptureService extends Service {
         pkBanner = "กำลังคิด…";
         ui.post(() -> overlay.setPoker(fr, boxes, labs, "กำลังคิด…", ar));
         exec.submit(() -> {
-            double e = PokerEval.equity(hand, board, opp, 40000, new java.util.Random());
+            // บอทที่ยังอยู่ถึงไพ่กลางมักถือไพ่ดีกว่าสุ่ม: คิดตามสไตล์บอทที่ตั้งไว้
+            int style = sp.getInt("pkStyle", 1);
+            double[][] tops = {{1, 1, 1, 1}, {1, 0.6, 0.5, 0.45}, {1, 0.4, 0.3, 0.25}};
+            int street = board.length == 0 ? 0 : board.length == 3 ? 1 : board.length == 4 ? 2 : 3;
+            double top = tops[Math.max(0, Math.min(2, style))][street];
+            java.util.Random rnd = new java.util.Random();
+            double e = PokerEval.equityRange(hand, board, opp, 25000, rnd, top);
+            double eRand = top < 0.999 ? PokerEval.equity(hand, board, opp, 25000, rnd) : e;
             if (g != pkGen) return;
-            String text = pokerAdvice(hand, board, opp, e);
+            String text = pokerAdvice(hand, board, opp, e, eRand);
             pkBanner = text;
             ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
         });
@@ -661,9 +668,20 @@ public class CaptureService extends Service {
         return sb.toString();
     }
 
-    private static String pokerAdvice(int[] hand, int[] board, int opp, double e) {
+    private static String pokerAdvice(int[] hand, int[] board, int opp, double e, double eRand) {
         StringBuilder sb = new StringBuilder("มือ ");
         sb.append(PokerEval.name(hand[0])).append(' ').append(PokerEval.name(hand[1]));
+        if (board.length == 0) {
+            // ก่อนเปิดไพ่กลาง: ใช้ตารางไพ่เริ่ม (ยิ่งคนเยอะ ยิ่งต้องเลือกไพ่)
+            double t = PokerEval.preflopTop(hand[0], hand[1]);
+            double play = opp <= 1 ? 60 : opp == 2 ? 40 : opp <= 4 ? 25 : 18;
+            double raise = opp <= 1 ? 20 : opp == 2 ? 12 : opp <= 4 ? 8 : 5;
+            String act = t <= raise / 2 ? "เพิ่มหนัก (3–4 เท่าของบิ๊กบลายด์)" : t <= raise ? "เพิ่ม (2–3 เท่าของบิ๊กบลายด์)"
+                    : t <= play ? "ตาม / เช็ค (ถ้ามีคนเพิ่มหนักให้หมอบ)" : "เช็คได้ก็เช็ค ถ้าต้องลงเงินให้หมอบ";
+            sb.append(" · ไพ่เริ่มท็อป ").append(t < 1 ? "1" : String.valueOf(Math.round(t))).append("% · ชนะ ").append(Math.round(e * 100))
+                    .append("% (คู่แข่ง ").append(opp).append(") → ").append(act);
+            return sb.toString();
+        }
         if (board.length > 0) {
             sb.append(" · กลาง");
             for (int c : board) sb.append(' ').append(PokerEval.name(c));
@@ -680,7 +698,9 @@ public class CaptureService extends Service {
         String act = e >= 0.7 || ratio >= 2.0 ? "เพิ่มหนัก (2/3 ถึงเต็มกอง)"
                 : ratio >= 1.4 ? "เพิ่ม (ครึ่งกอง)"
                 : ratio >= 1.0 ? "ตาม / เช็ค" : "เช็คได้ก็เช็ค ถ้าต้องลงเงินให้หมอบ";
-        sb.append(" · ชนะ ").append(Math.round(e * 100)).append("% (คู่แข่ง ").append(opp).append(") → ").append(act);
+        sb.append(" · ชนะ ").append(Math.round(e * 100)).append("% (คู่แข่ง ").append(opp);
+        if (Math.abs(eRand - e) >= 0.03) sb.append(", ถ้าบอทถือมั่ว ").append(Math.round(eRand * 100)).append("%");
+        sb.append(") → ").append(act);
         if (e < 0.99) {
             long lim = Math.round(100 * e / (1 - e));
             sb.append(" · คุ้มตามถ้าต้องลง ≤ ").append(Math.min(lim, 999)).append("% ของกอง");
