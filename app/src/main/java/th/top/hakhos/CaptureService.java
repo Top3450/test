@@ -446,6 +446,7 @@ public class CaptureService extends Service {
                 frame = new float[]{L, T, FW, FH};
             }
             r = pv.read(P, L, T, FW, FH);
+            overlay.holdem = sp.getInt("mode", 0) == 4;
             if (sp.getInt("mode", 0) == 4) {
                 if (PokerVision.boardRowCount(r) < 5) pv.readDimmed(r, P, L, T, FW, FH);   // ไพ่ที่เกมหรี่ไว้
                 PokerVision.holdemFilter(r, L + FW / 2f);   // ทิ้งสิ่งที่ไม่ใช่ไพ่กลาง/ไพ่ในมือ
@@ -637,14 +638,17 @@ public class CaptureService extends Service {
         float minBet = Float.MAX_VALUE;
         for (float[] b : oppBets) minBet = Math.min(minBet, b[2]);
         int street0 = board.length == 0 ? 0 : board.length == 3 ? 1 : board.length == 4 ? 2 : 3;
+        // บิ๊กบลายด์ = 2 เท่าของเงินน้อยสุด ถ้ามีคนลงเท่านั้น (สมอลบลายด์ + บิ๊กบลายด์) ไม่งั้น = เงินน้อยสุด
+        double bigBlind = minBet < Float.MAX_VALUE ? minBet : 0;
+        for (float[] b : oppBets) if (minBet < Float.MAX_VALUE && Math.abs(b[2] - 2 * minBet) < 1) bigBlind = 2 * minBet;
         java.util.List<double[]> reads = new java.util.ArrayList<>();   // {top, ratio, bet, habit}
         for (float[] b : oppBets) {
             Seat st = seatFor(b[0], b[1], b[3]);
             double ratio = potBefore > 0 ? b[2] / (double) potBefore : -1;
             double top;
-            if (street0 == 0) {   // ก่อนเปิดไพ่กลาง: เทียบกับเงินที่ลงน้อยสุดบนโต๊ะ (ประมาณบิ๊กบลายด์)
-                double x = minBet > 0 && minBet < Float.MAX_VALUE ? b[2] / minBet : 1;
-                top = x >= 6 ? 0.08 : x >= 3 ? 0.15 : x >= 2 ? 0.25 : 1.0;
+            if (street0 == 0) {   // ก่อนเปิดไพ่กลาง: เทียบกับบิ๊กบลายด์ (บลายด์เป็นเงินบังคับ ไม่ได้บอกว่าไพ่ดี)
+                double x = bigBlind > 0 ? b[2] / bigBlind : 1;
+                top = x >= 8 ? 0.08 : x >= 4 ? 0.15 : x >= 2.5 ? 0.25 : 1.0;
                 ratio = x;
             } else if (ratio < 0) top = 0.5;
             else top = ratio > 1.0 ? 0.12 : ratio > 0.66 ? 0.22 : ratio > 0.33 ? 0.38 : 0.6;
@@ -683,7 +687,7 @@ public class CaptureService extends Service {
                 double[] b0 = betReads.get(0);
                 double t0 = b0[0];
                 String feel = t0 <= 0.15 ? "ไพ่ดีมาก" : t0 <= 0.25 ? "ไพ่ดี" : t0 <= 0.4 ? "ไพ่กลาง ๆ ค่อนดี" : "ไพ่ไม่แรง/ลองเชิง";
-                br = " · บอทลง " + fmtAmt((long) b0[2]) + (board.length == 0 ? " (" + trimNum(b0[1]) + " เท่าของเงินน้อยสุด)" : b0[1] > 0 ? " (" + Math.round(b0[1] * 100) + "% ของกอง)" : "")
+                br = " · บอทลง " + fmtAmt((long) b0[2]) + (board.length == 0 ? " (" + trimNum(b0[1]) + " เท่าบิ๊กบลายด์)" : b0[1] > 0 ? " (" + Math.round(b0[1] * 100) + "% ของกอง)" : "")
                         + " → น่าจะ" + feel + " (ท็อป " + Math.round(t0 * 100) + "%)"
                         + (b0[3] == 1 ? " · ตัวนี้ลงหนักบ่อย อาจบลัฟ" : b0[3] == 2 ? " · ตัวนี้นาน ๆ ลงหนักที ระวัง" : "");
             }

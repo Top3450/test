@@ -71,6 +71,8 @@ public class OverlayView extends View {
     private float[][] pkBox;          // x, y, w, h, 1 = ไพ่ในมือ
     private String[] pkLab;
     private float[] pkFrame;          // กรอบค้นหา (null = ทั้งจอ)
+    /** โป๊กเกอร์: ห้ามวางป้ายทับกลางโต๊ะ (ที่ไพ่กลางจะออก) และที่ไพ่ในมือ แม้ตอนนั้นยังไม่มีไพ่ */
+    public boolean holdem;
     private final Paint pkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private java.util.List<int[]> pkAreas;
@@ -335,8 +337,8 @@ public class OverlayView extends View {
     /** แถบข้อความไพ่: ตัดเป็นหลายบรรทัด แล้ววางในที่ที่ทับไพ่น้อยที่สุด */
     private void drawPokerBanner(Canvas cv) {
         float W = getWidth() + loc[0], H = getHeight() + loc[1], x0 = loc[0], y0 = loc[1];
-        float m = 8f * dp, maxW = Math.min((W - x0) * 0.5f, 460f * dp);
-        tp.setTextSize(15f * dp);
+        float m = 8f * dp, maxW = holdem ? Math.min((W - x0) * 0.42f, 380f * dp) : Math.min((W - x0) * 0.5f, 460f * dp);
+        tp.setTextSize((holdem ? 14f : 15f) * dp);
         java.util.List<String> lines = new java.util.ArrayList<>();
         String cur = "";
         for (String part : banner.split(" · ")) {
@@ -350,9 +352,19 @@ public class OverlayView extends View {
         float w = Math.min(lw + 24f * dp, W - x0 - 2 * m), lh = tp.getTextSize() * 1.35f, h = lh * lines.size() + 12f * dp;
         float[] xs = {W - w - m, x0 + m, (x0 + W - w) / 2f}, ys = {y0 + m, (y0 + H - h) / 2f, H - h - m};
         float bx = xs[0], by = ys[0], best = Float.MAX_VALUE;
+        // โซนห้ามทับ (โป๊กเกอร์): กลางโต๊ะ = ไพ่กลาง, ล่างกลาง = ไพ่ในมือ (ป้ายที่ทับไพ่ทำให้แอพอ่านไพ่ใบนั้นไม่ได้)
+        float fl = pkFrame != null ? pkFrame[0] : x0, ft = pkFrame != null ? pkFrame[1] : y0;
+        float fw = pkFrame != null ? pkFrame[2] : W - x0, fh = pkFrame != null ? pkFrame[3] : H - y0;
+        float[][] zones = holdem ? new float[][]{
+                {fl + 0.2f * fw, ft + 0.28f * fh, fl + 0.8f * fw, ft + 0.68f * fh, 6},
+                {fl + 0.38f * fw, ft + 0.6f * fh, fl + 0.78f * fw, ft + fh, 3}} : new float[0][];
         for (float yy : ys)
             for (float xx : xs) {
                 float ov = 0;
+                for (float[] z : zones) {
+                    float iw = Math.min(z[2], xx + w) - Math.max(z[0], xx), ih = Math.min(z[3], yy + h) - Math.max(z[1], yy);
+                    if (iw > 0 && ih > 0) ov += iw * ih * z[4];
+                }
                 if (pkBox != null) for (float[] b : pkBox) {
                     // ตัวไพ่ทั้งใบกว้าง/สูงกว่ามุมไพ่: กันพื้นที่ไว้ทั้งใบ
                     float l = b[0] - 4f * dp, t = b[1] - 4f * dp, r = b[0] + b[2] * 2.6f, btm = b[1] + b[3] * 2.4f;
