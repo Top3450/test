@@ -1295,7 +1295,8 @@ public final class PokerVision {
         for (int gy = 0; gy < gh; gy++)
             for (int gx = 0; gx < gw; gx++) {
                 int c = P.rgb(fl + gx * st, ft + gy * st), r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
-                m[gy * gw + gx] = r >= 130 && r - g >= 45 && r - b >= 45 && g <= 130;
+                // แดงอมชมพูของหลังไพ่ (เขียว≈น้ำเงิน) ไม่ใช่แดงสดของดอกโพแดง หรือส้ม/แดงเข้มของโล่เลเวล
+                m[gy * gw + gx] = r >= 140 && r <= 225 && g >= 45 && g <= 110 && b >= 45 && b <= 115 && Math.abs(g - b) <= 20 && r - g >= 70;
             }
         int[] lab = new int[gw * gh], stack = new int[gw * gh];
         int nl = 0;
@@ -1320,9 +1321,23 @@ public final class PokerVision {
                 if (cy < gh - 1 && m[c + gw] && lab[c + gw] == 0) { lab[c + gw] = nl; stack[sp++] = c + gw; }
             }
             int bw = (x1 - x0 + 1) * st, bh = (y1 - y0 + 1) * st;
-            if (bh < cardH * 0.25f || bh > cardH * 0.9f || bw > bh * 2.5f || bw < bh * 0.4f || cnt * st * st < bw * bh * 0.35f) continue;
-            // รอบ ๆ ต้องไม่ใช่หน้าไพ่ขาว (กันดอกโพแดง/ข้าวหลามตัดบนหน้าไพ่)
-            int px = fl + x0 * st, py = ft + y0 * st, pad = Math.max(4, bh / 6), wht = 0, tot = 0;
+            if (bh < cardH * 0.3f || bh > cardH * 0.85f || bw > bh * 2.2f || bw < bh * 0.45f || cnt * st * st < bw * bh * 0.5f) continue;
+            int px = fl + x0 * st, py = ft + y0 * st;
+            // หลังไพ่มีขอบขาวบาง ๆ ติดรอบตัว (โล่เลเวล ป้ายของแอพ ไม่มี): ไล่ดูออกไป 1–7 px จากขอบแดง
+            int near = 0, nt = 0;
+            for (int x = px + 2; x <= px + bw - 2; x += 3) {
+                nt += 2;
+                if (lightOut(P, x, py, 0, -1)) near++;
+                if (lightOut(P, x, py + bh, 0, 1)) near++;
+            }
+            for (int y = py + 2; y <= py + bh - 2; y += 3) {
+                nt += 2;
+                if (lightOut(P, px, y, -1, 0)) near++;
+                if (lightOut(P, px + bw, y, 1, 0)) near++;
+            }
+            if (near < nt * 0.3f) continue;
+            // ไกลออกไปต้องไม่ใช่หน้าไพ่ขาว (กันดอกโพแดง/ข้าวหลามตัดบนหน้าไพ่)
+            int pad = Math.max(8, bh / 3), wht = 0, tot = 0;
             for (int x = px - pad; x <= px + bw + pad; x += 3) {
                 tot += 2;
                 if (pureWhite(P.rgb(x, py - pad))) wht++;
@@ -1347,6 +1362,15 @@ public final class PokerVision {
                 if (!used[j] && Math.abs(cs.get(i)[0] - cs.get(j)[0]) < cs.get(i)[2] * 1.6f && Math.abs(cs.get(i)[1] - cs.get(j)[1]) < cs.get(i)[2] * 0.6f) used[j] = true;
         }
         return groups;
+    }
+
+    private static boolean lightOut(BoardReader.Pixels P, int x, int y, int dx, int dy) {
+        for (int k = -1; k <= 7; k++) if (light(P.rgb(x + dx * k, y + dy * k))) return true;
+        return false;
+    }
+
+    private static boolean light(int c) {
+        return Math.min((c >> 16) & 255, Math.min((c >> 8) & 255, c & 255)) >= 170;
     }
 
     private static boolean pureWhite(int c) {
@@ -1424,28 +1448,6 @@ public final class PokerVision {
         if (h1 != null)
             for (int i = board.size() - 1; i >= 0; i--)
                 if (board.get(i).card() == h1.card() || board.get(i).card() == h2.card()) board.remove(i);
-        // ไม่เจอแถว 3 ใบขึ้นไป แต่มีไพ่ 2 ใบเรียงกันเหนือไพ่ในมือ = ไพ่กลางที่อ่านได้ไม่ครบ
-        if (board.isEmpty() && h1 != null) {
-            float hy = Math.min(h1.y, h2.y);
-            Card b1 = null, b2 = null;
-            float bd = Float.MAX_VALUE;
-            for (int i = 0; i < rest.size(); i++)
-                for (int j = i + 1; j < rest.size(); j++) {
-                    Card a = rest.get(i), b = rest.get(j);
-                    if (a == h1 || a == h2 || b == h1 || b == h2) continue;
-                    float q = b.h / a.h;
-                    if (q < 0.8f || q > 1.25f || Math.abs(a.y - b.y) > a.h * 0.35f || Math.abs(a.x - b.x) > a.h * 4.5f) continue;
-                    if (Math.max(a.y, b.y) >= hy) continue;
-                    float d = Math.abs((a.x + b.x) / 2 - cx);
-                    if (d < bd) { bd = d; b1 = a; b2 = b; }
-                }
-            if (b1 != null) {
-                board.add(b1);
-                board.add(b2);
-                Collections.sort(board, (p, q) -> Float.compare(p.x, q.x));
-                r.boardMissing = 1;
-            }
-        }
         // พื้นขาวขนาดเท่าไพ่ในแถวไพ่กลางที่ไม่มีไพ่ที่อ่านได้ = ไพ่ที่อ่านไม่ออก
         if (!board.isEmpty()) {
             float by = board.get(0).y, bh = board.get(0).h;

@@ -461,13 +461,15 @@ public class CaptureService extends Service {
                 long maxOther = 0, mine = 0;
                 float bestD = Float.MAX_VALUE;
                 for (PokerVision.Amount a : am) {
-                    if (a.dark) {
+                    // กองกลาง: ป้ายเข้มที่อยู่กลางโต๊ะจริง ๆ (ตัวเลขเข้มตรงอื่น เช่น ใต้รูปผู้เล่น ไม่ใช่กอง)
+                    if (a.dark && Math.abs(a.y - (T + FH / 2f)) < FH * 0.25f && Math.abs(a.x - (L + FW / 2f)) < FW * 0.3f) {
                         float d = Math.abs(a.x - bx);
                         if (d < bestD) { bestD = d; potAmt = a.value; }
                     }
                 }
                 for (PokerVision.Amount a : am) {
                     if (a.dark) continue;
+                    if (a.y < T + FH * 0.05f || a.y > T + FH * 0.95f) continue;   // ขอบกรอบ: ไม่ใช่เงินบนโต๊ะ
                     betsSum += a.value;
                     boolean me = a.y > bBottom && Math.abs(a.x - (L + FW / 2f)) < FW * 0.25f;
                     if (me) mine = Math.max(mine, a.value);
