@@ -446,6 +446,7 @@ public class CaptureService extends Service {
             }
             r = pv.read(P, L, T, FW, FH);
             if (sp.getInt("mode", 0) == 4) {
+                if (PokerVision.boardRowCount(r) < 5) pv.readDimmed(r, P, L, T, FW, FH);   // ไพ่ที่เกมหรี่ไว้
                 PokerVision.holdemFilter(r, L + FW / 2f);   // ทิ้งสิ่งที่ไม่ใช่ไพ่กลาง/ไพ่ในมือ
                 // โป๊กเกอร์: เงินที่มีชิปฟ้าอยู่หน้า (ป้ายเข้ม = กองกลาง ป้ายสว่าง = เงินที่แต่ละคนลงรอบนี้) และนับบอทที่ยังถือไพ่คว่ำ
                 float ch = 0, bx = L + FW / 2f, bBottom = T + FH / 2f;
@@ -621,6 +622,7 @@ public class CaptureService extends Service {
         // คู่แข่ง = บอทที่ยังถือไพ่คว่ำอยู่ (นับจากจอ) ถ้านับไม่ได้ใช้ที่ตั้งไว้
         final int opp = activeOpp >= 1 && activeOpp <= 9 ? activeOpp : Math.max(1, sp.getInt("pkOpp", 1));
         final boolean oppSeen = activeOpp >= 1 && activeOpp <= 9;
+        final int boardMiss = r.boardMissing;
         final long potAll = potAmt >= 0 || betsSum > 0 ? Math.max(0, potAmt) + betsSum : -1, toCall = callAmt;
         final long g = ++pkGen;
         pkBanner = "กำลังคิด…";
@@ -635,7 +637,7 @@ public class CaptureService extends Service {
             double e = PokerEval.equityRange(hand, board, opp, 25000, rnd, top);
             double eRand = top < 0.999 ? PokerEval.equity(hand, board, opp, 25000, rnd) : e;
             if (g != pkGen) return;
-            String text = pokerAdvice(hand, board, opp, e, eRand, potAll, toCall, oppSeen);
+            String text = (boardMiss > 0 ? "⚠ ไพ่กลางอ่านไม่ออก " + boardMiss + " ใบ คำแนะนำอาจคลาด · " : "") + pokerAdvice(hand, board, opp, e, eRand, potAll, toCall, oppSeen);
             pkBanner = text;
             ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
         });

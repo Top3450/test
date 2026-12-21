@@ -38,6 +38,8 @@ public final class PokerVision {
     public static final class Read {
         public final List<Card> hand = new ArrayList<>(), board = new ArrayList<>(), all = new ArrayList<>();
         public int whiteAreas, blobs, pairs, rankOk;
+        /** ไพ่กลางที่เห็นเป็นหน้าไพ่แต่อ่านไม่ออก (โป๊กเกอร์) */
+        public int boardMissing;
         public final List<int[]> areas = new ArrayList<>();   // พื้นขาวที่คิดว่าเป็นหน้าไพ่ (x, y, w, h)
     }
 
@@ -1390,6 +1392,7 @@ public final class PokerVision {
         for (Card b : board) boardY = Math.max(boardY, b.y);
         List<Card> rest = new ArrayList<>(all);
         rest.removeAll(board);
+        r.boardMissing = 0;
         Card h1 = null, h2 = null;
         float best = -1e9f;
         for (int i = 0; i < rest.size(); i++)
@@ -1407,6 +1410,39 @@ public final class PokerVision {
         if (h1 != null)
             for (int i = board.size() - 1; i >= 0; i--)
                 if (board.get(i).card() == h1.card() || board.get(i).card() == h2.card()) board.remove(i);
+        // ไม่เจอแถว 3 ใบขึ้นไป แต่มีไพ่ 2 ใบเรียงกันเหนือไพ่ในมือ = ไพ่กลางที่อ่านได้ไม่ครบ
+        if (board.isEmpty() && h1 != null) {
+            float hy = Math.min(h1.y, h2.y);
+            Card b1 = null, b2 = null;
+            float bd = Float.MAX_VALUE;
+            for (int i = 0; i < rest.size(); i++)
+                for (int j = i + 1; j < rest.size(); j++) {
+                    Card a = rest.get(i), b = rest.get(j);
+                    if (a == h1 || a == h2 || b == h1 || b == h2) continue;
+                    float q = b.h / a.h;
+                    if (q < 0.8f || q > 1.25f || Math.abs(a.y - b.y) > a.h * 0.35f || Math.abs(a.x - b.x) > a.h * 4.5f) continue;
+                    if (Math.max(a.y, b.y) >= hy) continue;
+                    float d = Math.abs((a.x + b.x) / 2 - cx);
+                    if (d < bd) { bd = d; b1 = a; b2 = b; }
+                }
+            if (b1 != null) {
+                board.add(b1);
+                board.add(b2);
+                Collections.sort(board, (p, q) -> Float.compare(p.x, q.x));
+                r.boardMissing = 1;
+            }
+        }
+        // พื้นขาวขนาดเท่าไพ่ในแถวไพ่กลางที่ไม่มีไพ่ที่อ่านได้ = ไพ่ที่อ่านไม่ออก
+        if (!board.isEmpty()) {
+            float by = board.get(0).y, bh = board.get(0).h;
+            for (int[] ar : r.areas) {
+                if (ar[1] > by + bh * 0.5f || ar[1] + ar[3] < by || ar[3] < bh * 0.9f || ar[3] > bh * 2.6f || ar[2] > bh * 1.6f) continue;
+                boolean has = false;
+                for (Card c : board) if (c.x + c.w > ar[0] && c.x < ar[0] + ar[2]) has = true;
+                if (!has) r.boardMissing++;
+            }
+            r.boardMissing = Math.min(r.boardMissing, 5 - board.size());
+        }
         r.board.clear();
         r.board.addAll(board);
         r.hand.clear();
@@ -1423,5 +1459,60 @@ public final class PokerVision {
                 if (c.x + c.w > ar[0] && c.x < ar[0] + ar[2] && c.y + c.h > ar[1] && c.y < ar[1] + ar[3]) { keep.add(ar); break; }
         r.areas.clear();
         r.areas.addAll(keep);
+    }
+
+    /**
+     * ตอนเปิดไพ่โชว์ เกมมักหรี่ไพ่ที่ไม่ได้ใช้ให้มืดลง ทำให้อ่านไม่ออก: อ่านแถบกลางจอซ้ำแบบเร่งความสว่าง แล้วรวมใบที่เพิ่งเจอ
+     */
+    public void readDimmed(Read r, BoardReader.Pixels P, int fl, int ft, int fw, int fh) {
+        // เร่งเฉพาะสีเทา (หน้าไพ่ขาวที่โดนหรี่) สีอื่นคงเดิม จะได้ไม่เกิดพื้นขาวปลอมเพิ่ม
+        BoardReader.Pixels pb = (x, y) -> {
+            int c = P.rgb(x, y), rr = (c >> 16) & 255, gg = (c >> 8) & 255, bb = c & 255;
+            int mx = Math.max(rr, Math.max(gg, bb)), mn = Math.min(rr, Math.min(gg, bb));
+            if (mx - mn > 28 || mn < 95 || mx > 185) return c;
+            return Math.min(255, rr * 9 / 5) << 16 | Math.min(255, gg * 9 / 5) << 8 | Math.min(255, bb * 9 / 5);
+        };
+        int y0 = ft + fh / 5, hh = fh * 3 / 5;   // แถบกลางจอ (ไพ่กลางอยู่แถวนี้)
+        // อ่านซ้ำเฉพาะเมื่อมีพื้นเทาเรียบขนาดราวหน้าไพ่จริง ๆ (ประหยัดแรงเครื่อง)
+        float ch = 0;
+        for (Card c : r.all) ch = Math.max(ch, c.h);
+        if (ch <= 0) return;
+        // นับพื้นเทาในแถวไพ่กลาง (แถวที่มีไพ่อ่านได้มากที่สุด) ถ้ายังไม่รู้แถว ใช้แถบกลางจอ
+        int gy0 = y0, gy1 = y0 + hh, bestN = 0;
+        float bestH = 0;
+        for (Card a : r.all) {
+            int n = 0;
+            for (Card b : r.all) if (Math.abs(b.y - a.y) < a.h * 0.35f && b.h / a.h > 0.8f && b.h / a.h < 1.25f) n++;
+            if (n > bestN || (n == bestN && a.h > bestH)) { bestN = n; bestH = a.h; gy0 = Math.round(a.y - a.h * 0.3f); gy1 = Math.round(a.y + a.h * 1.5f); }
+        }
+        int gray = 0;
+        for (int y = Math.max(ft, gy0); y < Math.min(ft + fh, gy1); y += 6)
+            for (int x = fl; x < fl + fw; x += 6) {
+                int c = P.rgb(x, y), rr = (c >> 16) & 255, gg = (c >> 8) & 255, bb = c & 255;
+                int mx = Math.max(rr, Math.max(gg, bb)), mn = Math.min(rr, Math.min(gg, bb));
+                if (mx - mn <= 28 && mn >= 95 && mx <= 185) gray++;
+            }
+        if (gray * 36 < ch * ch * 1.5f * 0.6f) return;
+        Read r2 = read(pb, fl, y0, fw, hh);
+        for (Card c : r2.all) {
+            boolean dup = false;
+            for (Card o : r.all)
+                if (Math.abs(o.x - c.x) < o.h * 0.5f && Math.abs(o.y - c.y) < o.h * 0.5f) { dup = true; break; }
+            if (!dup) r.all.add(c);
+        }
+    }
+
+    /** นับไพ่ที่อ่านได้ซึ่งอยู่แถวเดียวกันขนาดเท่ากันมากที่สุด (ไว้ดูว่าไพ่กลางครบ 5 หรือยัง) */
+    public static int boardRowCount(Read r) {
+        int best = 0;
+        for (Card a : r.all) {
+            int n = 0;
+            for (Card b : r.all) {
+                float q = b.h / a.h;
+                if (Math.abs(b.y - a.y) < a.h * 0.35f && q > 0.8f && q < 1.25f) n++;
+            }
+            best = Math.max(best, n);
+        }
+        return best;
     }
 }
