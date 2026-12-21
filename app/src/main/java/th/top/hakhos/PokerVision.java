@@ -40,6 +40,8 @@ public final class PokerVision {
         public int whiteAreas, blobs, pairs, rankOk;
         /** ไพ่กลางที่เห็นเป็นหน้าไพ่แต่อ่านไม่ออก (โป๊กเกอร์) */
         public int boardMissing;
+        /** ไพ่หงาย 2 ใบของบอทตอนเปิดโชว์ (โป๊กเกอร์) */
+        public final List<Card[]> shown = new ArrayList<>();
         public final List<int[]> areas = new ArrayList<>();   // พื้นขาวที่คิดว่าเป็นหน้าไพ่ (x, y, w, h)
     }
 
@@ -1290,9 +1292,15 @@ public final class PokerVision {
      * นับคู่แข่งที่ยังไม่หมอบ: ไพ่หลังสีแดงคว่ำ 2 ใบหน้าที่นั่ง (ไม่อยู่บนหน้าไพ่ขาว) จับกลุ่มละคน
      */
     public static int countActiveBacks(BoardReader.Pixels P, int fl, int ft, int fw, int fh, float cardH) {
+        List<float[]> sp = activeBackSpots(P, fl, ft, fw, fh, cardH);
+        return sp == null ? -1 : sp.size();
+    }
+
+    /** ตำแหน่งกลางของไพ่คว่ำแต่ละคู่ (1 คู่ = บอท 1 ตัวที่ยังไม่หมอบ) null = ไม่รู้ขนาดไพ่ */
+    public static List<float[]> activeBackSpots(BoardReader.Pixels P, int fl, int ft, int fw, int fh, float cardH) {
         final int st = 3;
         int gw = fw / st, gh = fh / st;
-        if (gw < 10 || gh < 10 || cardH <= 0) return -1;
+        if (gw < 10 || gh < 10 || cardH <= 0) return null;
         boolean[] m = new boolean[gw * gh];
         for (int gy = 0; gy < gh; gy++)
             for (int gx = 0; gx < gw; gx++) {
@@ -1354,14 +1362,21 @@ public final class PokerVision {
             cs.add(new float[]{px + bw / 2f, py + bh / 2f, bh});
         }
         // ไพ่ 2 ใบของคนเดียวกันอยู่ติดกัน: รวมเป็นกลุ่ม
-        int groups = 0;
+        List<float[]> groups = new ArrayList<>();
         boolean[] used = new boolean[cs.size()];
         for (int i = 0; i < cs.size(); i++) {
             if (used[i]) continue;
-            groups++;
             used[i] = true;
+            float sx = cs.get(i)[0], sy = cs.get(i)[1];
+            int n = 1;
             for (int j = i + 1; j < cs.size(); j++)
-                if (!used[j] && Math.abs(cs.get(i)[0] - cs.get(j)[0]) < cs.get(i)[2] * 1.6f && Math.abs(cs.get(i)[1] - cs.get(j)[1]) < cs.get(i)[2] * 0.6f) used[j] = true;
+                if (!used[j] && Math.abs(cs.get(i)[0] - cs.get(j)[0]) < cs.get(i)[2] * 1.6f && Math.abs(cs.get(i)[1] - cs.get(j)[1]) < cs.get(i)[2] * 0.6f) {
+                    used[j] = true;
+                    sx += cs.get(j)[0];
+                    sy += cs.get(j)[1];
+                    n++;
+                }
+            groups.add(new float[]{sx / n, sy / n});
         }
         return groups;
     }
@@ -1432,24 +1447,19 @@ public final class PokerVision {
         for (Card b : board) boardH = Math.max(boardH, b.h);
         List<Card> below = new ArrayList<>();
         for (Card c : rest) if ((boardY < 0 || c.y > boardY + c.h * 0.3f) && c.h >= boardH * 0.45f) below.add(c);
-        Collections.sort(below, (p, q) -> Float.compare(q.y, p.y));   // ล่างสุดก่อน
-        for (Card a : below) {
-            List<Card> row = new ArrayList<>();
+        // ตอนเปิดโชว์ บอทแถวล่างก็มีไพ่หงายคู่ด้วย: ไพ่เราคือคู่ที่ใหญ่สุด (ถ้าพอ ๆ กัน เอาคู่ที่ต่ำและใกล้กลางกว่า)
+        float bestPair = -Float.MAX_VALUE;
+        for (Card a : below)
             for (Card b : below) {
-                float q = b.h / a.h;
-                if (Math.abs(b.y - a.y) < Math.max(a.h, b.h) * 0.6f && q > 0.6f && q < 1.66f) row.add(b);
+                if (a == b || a.x > b.x || a.card() == b.card()) continue;
+                float q = b.h / a.h, hh = Math.max(a.h, b.h);
+                if (q <= 0.6f || q >= 1.66f || Math.abs(b.y - a.y) >= hh * 0.6f) continue;
+                if (Math.abs(a.x - b.x) > hh * 6f) continue;
+                float avgH = (a.h + b.h) / 2, my = (a.y + b.y) / 2, mx = (a.x + b.x) / 2;
+                if (board.isEmpty() && fh > 0 && my < ft + fh * 0.55f) continue;   // ไม่เห็นไพ่กลาง: ไพ่เราต้องอยู่ครึ่งล่าง (กันเอาไพ่กลางมาเป็นไพ่ในมือ)
+                float sc = avgH - Math.abs(a.x - b.x) * 0.02f + my * 0.01f - Math.abs(mx - cx) * 0.01f;
+                if (sc > bestPair) { bestPair = sc; h1 = a; h2 = b; }
             }
-            if (row.size() < 2) continue;
-            float bd = Float.MAX_VALUE;
-            for (int i = 0; i < row.size(); i++)
-                for (int j = i + 1; j < row.size(); j++) {
-                    Card x = row.get(i), y = row.get(j);
-                    if (x.card() == y.card()) continue;
-                    float d = Math.abs(x.x - y.x) + Math.abs(x.y - y.y);
-                    if (d < bd) { bd = d; h1 = x; h2 = y; }
-                }
-            if (h1 != null) break;
-        }
         // ยังไม่เจอ: ใช้ไพ่ในมือที่ตัวอ่านแยกไว้เอง (ถ้ามี 2 ใบและไม่อยู่ในแถวไพ่กลาง)
         if (h1 == null && r.hand.size() == 2 && !board.contains(r.hand.get(0)) && !board.contains(r.hand.get(1)) && r.hand.get(0).card() != r.hand.get(1).card()) {
             h1 = r.hand.get(0);
@@ -1469,6 +1479,38 @@ public final class PokerVision {
                 if (!has) r.boardMissing++;
             }
             r.boardMissing = Math.min(r.boardMissing, 5 - board.size());
+        }
+        // ไพ่หงายคู่อื่นที่ไม่ใช่ไพ่กลาง/ไพ่ในมือ = บอทเปิดโชว์ (เฉพาะตอนไพ่กลางครบ 5 ใบ)
+        r.shown.clear();
+        if (board.size() == 5) {
+            List<Card> other = new ArrayList<>(rest);
+            if (h1 != null) { other.remove(h1); other.remove(h2); }
+            boolean[] taken = new boolean[other.size()];
+            for (int i = 0; i < other.size(); i++) {
+                if (taken[i]) continue;
+                Card a = other.get(i);
+                if (a.h < boardH * 0.45f) continue;
+                int bj = -1;
+                float bd = Float.MAX_VALUE;
+                for (int j = 0; j < other.size(); j++) {
+                    if (j == i || taken[j]) continue;
+                    Card b = other.get(j);
+                    float q = b.h / a.h, hh = Math.max(a.h, b.h);
+                    if (q < 0.7f || q > 1.43f || a.card() == b.card()) continue;
+                    if (Math.abs(a.x - b.x) > hh * 2.4f || Math.abs(a.y - b.y) > hh * 0.8f) continue;
+                    boolean dupe = false;
+                    for (Card c : board) if (c.card() == a.card() || c.card() == b.card()) dupe = true;
+                    if (h1 != null && (h1.card() == a.card() || h2.card() == a.card() || h1.card() == b.card() || h2.card() == b.card())) dupe = true;
+                    if (dupe) continue;
+                    float d = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+                    if (d < bd) { bd = d; bj = j; }
+                }
+                if (bj >= 0) {
+                    taken[i] = true;
+                    taken[bj] = true;
+                    r.shown.add(new Card[]{a, other.get(bj)});
+                }
+            }
         }
         r.board.clear();
         r.board.addAll(board);

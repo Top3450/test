@@ -414,13 +414,15 @@ public class CaptureService extends Service {
         if (calibrating || reader == null) return;
         if (pv == null) pv = buildPoker();
         loadDummyMem();
+        learn.load(learnFile());
         Image img = reader.acquireLatestImage();
         if (img == null) return;
         PokerVision.Read r;
         float[] frame = null;
         int deckNow = -1, buttons = 0, headC = -1;
         int[] botCards = null;
-        long potAmt = -1, callAmt = -1, betsSum = 0;
+        long potAmt = -1, callAmt = -1, betsSum = 0, myBetAmt = 0, maxOtherAmt = 0;
+        java.util.List<float[]> backSpots = null;
         final java.util.List<float[]> oppBets = new java.util.ArrayList<>();
         int activeOpp = -1;
         try {
@@ -478,7 +480,14 @@ public class CaptureService extends Service {
                     else { maxOther = Math.max(maxOther, a.value); oppBets.add(new float[]{a.x, a.y, a.value, a.h}); }
                 }
                 if (potAmt >= 0 || betsSum > 0) callAmt = Math.max(0, maxOther - mine);
-                if (ch > 0) activeOpp = PokerVision.countActiveBacks(P, L, T, FW, FH, ch);
+                myBetAmt = mine;
+                maxOtherAmt = maxOther;
+                pkCx = L + FW / 2f;
+                pkCy = T + FH / 2f;
+                if (ch > 0) {
+                    backSpots = PokerVision.activeBackSpots(P, L, T, FW, FH, ch);
+                    activeOpp = backSpots == null ? -1 : backSpots.size();
+                }
             }
             if (sp.getInt("mode", 0) == 7) {
                 // ไพ่หลังสีแดงมีตัวเลข: ใบใหญ่ = กองจั่ว ใบเล็ก (เล็กกว่ามุมตัวเลขไพ่บนโต๊ะ) = จำนวนไพ่ในมือบอท
@@ -521,6 +530,7 @@ public class CaptureService extends Service {
         for (PokerVision.Card c : r.board) sg.append(c.card()).append(',');
         sg.append('|').append(deckNow).append('|').append(buttons >= 2).append('|').append(java.util.Arrays.toString(botCards)).append('|').append(headC);
         sg.append('|').append(potAmt).append('|').append(callAmt).append('|').append(betsSum).append('|').append(activeOpp);
+        for (PokerVision.Card[] p : r.shown) sg.append('|').append(p[0].card()).append(',').append(p[1].card());
         final String sig = sg.toString();
         final int deck = deckNow, phase = buttons >= 2 ? 1 : 0, headSeen = headC;
         final int[] botsSeen = botCards;
@@ -540,6 +550,7 @@ public class CaptureService extends Service {
             return;
         }
         pkShown = sig;
+        if (gmode == 4) pokerLearnTick(r, oppBets, Math.max(0, potAmt), myBetAmt, maxOtherAmt, backSpots);
         if (gmode >= 6) {
             if (r.hand.isEmpty()) {
                 pkBanner = "ยังไม่เห็นไพ่ในมือ (แถวล่างสุด)";
@@ -629,11 +640,6 @@ public class CaptureService extends Service {
         final boolean oppSeen = activeOpp >= 1 && activeOpp <= 9;
         final int boardMiss = r.boardMissing;
         final long potAll = potAmt >= 0 || betsSum > 0 ? Math.max(0, potAmt) + betsSum : -1, toCall = callAmt;
-        // มือใหม่: ไพ่ในมือเราเปลี่ยน หรือไพ่กลางหายไป
-        int hk = hand[0] * 52 + hand[1];
-        if (hk != pkLastHole || board.length < pkLastBoardN) pkHandNo++;
-        pkLastHole = hk;
-        pkLastBoardN = board.length;
         // เงินที่บอทลง → เดาว่าถือไพ่ดีแค่ไหน (ลงหนักเทียบกอง = ไพ่ดี) + นิสัยของที่นั่งนั้น
         long potBefore = Math.max(0, potAmt);
         float minBet = Float.MAX_VALUE;
@@ -644,15 +650,18 @@ public class CaptureService extends Service {
         for (float[] b : oppBets) if (minBet < Float.MAX_VALUE && Math.abs(b[2] - 2 * minBet) < 1) bigBlind = 2 * minBet;
         java.util.List<double[]> reads = new java.util.ArrayList<>();   // {top, ratio, bet, habit}
         for (float[] b : oppBets) {
-            Seat st = seatFor(b[0], b[1], b[3]);
+            Seat st = seatFor(PokerLearn.seat(b[0], b[1], pkCx, pkCy));
             double ratio = potBefore > 0 ? b[2] / (double) potBefore : -1;
             double top;
+            int bk = -1;
             if (street0 == 0) {   // ก่อนเปิดไพ่กลาง: เทียบกับบิ๊กบลายด์ (บลายด์เป็นเงินบังคับ ไม่ได้บอกว่าไพ่ดี)
                 double x = bigBlind > 0 ? b[2] / bigBlind : 1;
-                top = x >= 8 ? 0.08 : x >= 4 ? 0.15 : x >= 2.5 ? 0.25 : 1.0;
+                bk = PokerLearn.bucket(0, x);
                 ratio = x;
-            } else if (ratio < 0) top = 0.5;
-            else top = ratio > 1.0 ? 0.12 : ratio > 0.66 ? 0.22 : ratio > 0.33 ? 0.38 : 0.6;
+            } else if (ratio >= 0) bk = PokerLearn.bucket(street0, ratio);
+            // ค่าที่เรียนจากมือที่เปิดโชว์จริง (ยังไม่มีข้อมูล = เกณฑ์ตั้งต้น)
+            top = bk < 0 ? 0.5 : bk == 0 ? 1.0 : learn.top(bk);
+            int learnedN = bk > 0 ? learn.count(bk) : 0;
             boolean big = street0 == 0 ? ratio >= 3 : ratio > 0.66;
             if (st.lastHand != pkHandNo) { st.lastHand = pkHandNo; if (st.firstHand < 0) st.firstHand = pkHandNo; }
             if (big && st.lastBig != pkHandNo) { st.lastBig = pkHandNo; st.big++; }
@@ -661,7 +670,7 @@ public class CaptureService extends Service {
             int habit = 0;
             if (seen >= 5 && freq > 0.35) { top = Math.min(1, top * 1.8); habit = 1; }        // ลงหนักบ่อย = บลัฟบ่อย
             else if (seen >= 8 && freq < 0.1 && big) { top *= 0.7; habit = 2; }            // นาน ๆ ลงหนักที = ไพ่ดีจริง
-            reads.add(new double[]{top, ratio, b[2], habit});
+            reads.add(new double[]{top, ratio, b[2], habit, learnedN});
         }
         java.util.Collections.sort(reads, (x, y) -> Double.compare(y[2], x[2]));
         final java.util.List<double[]> betReads = reads;
@@ -690,9 +699,13 @@ public class CaptureService extends Service {
                 String feel = t0 <= 0.15 ? "ไพ่ดีมาก" : t0 <= 0.25 ? "ไพ่ดี" : t0 <= 0.4 ? "ไพ่กลาง ๆ ค่อนดี" : "ไพ่ไม่แรง/ลองเชิง";
                 br = " · บอทลง " + fmtAmt((long) b0[2]) + (board.length == 0 ? " (" + trimNum(b0[1]) + " เท่าบิ๊กบลายด์)" : b0[1] > 0 ? " (" + Math.round(b0[1] * 100) + "% ของกอง)" : "")
                         + " → น่าจะ" + feel + " (ท็อป " + Math.round(t0 * 100) + "%)"
+                        + (b0[4] >= 1 ? " [เรียนจากโชว์ไพ่ " + (int) b0[4] + " ครั้ง]" : "")
                         + (b0[3] == 1 ? " · ตัวนี้ลงหนักบ่อย อาจบลัฟ" : b0[3] == 2 ? " · ตัวนี้นาน ๆ ลงหนักที ระวัง" : "");
             }
-            String text = (boardMiss > 0 ? "⚠ ไพ่กลางอ่านไม่ออก " + boardMiss + " ใบ คำแนะนำอาจคลาด · " : "") + pokerAdvice(hand, board, opp, e, eRand, potAll, toCall, oppSeen) + br;
+            double fr0 = learn.foldRate();
+            br += " · เทรนแล้ว " + learn.hands + " มือ เห็นโชว์ " + learn.shows + " ครั้ง"
+                    + (fr0 >= 0 ? " · บอทหมอบเมื่อเจอเราเดิมพัน " + Math.round(fr0 * 100) + "%" : "");
+            String text = (boardMiss > 0 ? "⚠ ไพ่กลางอ่านไม่ออก " + boardMiss + " ใบ คำแนะนำอาจคลาด · " : "") + pokerAdvice(hand, board, opp, e, eRand, potAll, toCall, oppSeen, learn.foldRate()) + br;
             if (g != pkGen) return;
             pkBanner = text;
             ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
@@ -768,16 +781,53 @@ public class CaptureService extends Service {
         int firstHand = -1, lastHand = -1, lastBig = -1, big;
     }
 
-    private final java.util.List<Seat> pkSeats = new java.util.ArrayList<>();
+    private final Seat[] pkSeats = new Seat[12];
     private int pkHandNo, pkLastHole = -1, pkLastBoardN;
+    private float pkCx, pkCy;
+    /** เรียนนิสัยบอทจากมือที่เล่นจริง (เก็บในเครื่อง) */
+    private final PokerLearn learn = new PokerLearn();
 
-    private Seat seatFor(float x, float y, float h) {
-        for (Seat s : pkSeats) if (Math.abs(s.x - x) < h * 3 && Math.abs(s.y - y) < h * 3) return s;
-        Seat s = new Seat();
-        s.x = x;
-        s.y = y;
-        pkSeats.add(s);
-        return s;
+    private Seat seatFor(int sector) {
+        if (pkSeats[sector] == null) pkSeats[sector] = new Seat();
+        return pkSeats[sector];
+    }
+
+    private java.io.File learnFile() {
+        return new java.io.File(getFilesDir(), "poker_learn.txt");
+    }
+
+    /**
+     * เทรนจากมือจริง (ทำทุกครั้งที่ภาพนิ่ง แม้เราหมอบแล้ว): เงินที่บอทแต่ละที่นั่งลง, บอทหมอบเมื่อเจอเราเดิมพันไหม,
+     * และตอนเปิดโชว์ บอทถือไพ่อะไรจริง → ปรับว่าเงินขนาดนั้นแปลว่าไพ่ดีแค่ไหน
+     */
+    private void pokerLearnTick(PokerVision.Read r, java.util.List<float[]> oppBets, long pot, long mine, long maxOther,
+                                java.util.List<float[]> spots) {
+        int bl = r.board.size();
+        int street = bl == 0 ? 0 : bl == 3 ? 1 : bl == 4 ? 2 : 3;
+        if (r.hand.size() == 2) {
+            int hk = r.hand.get(0).card() * 52 + r.hand.get(1).card();
+            if (hk != pkLastHole) pkHandNo++;
+            pkLastHole = hk;
+        }
+        if (bl < pkLastBoardN) pkHandNo++;
+        pkLastBoardN = bl;
+        learn.newHandIfNeeded(pkHandNo);
+        float minBet = Float.MAX_VALUE;
+        for (float[] b : oppBets) minBet = Math.min(minBet, b[2]);
+        double bb = minBet < Float.MAX_VALUE ? minBet : 0;
+        for (float[] b : oppBets) if (minBet < Float.MAX_VALUE && Math.abs(b[2] - 2 * minBet) < 1) bb = 2 * minBet;
+        for (float[] b : oppBets) {
+            double x = street == 0 ? (bb > 0 ? b[2] / bb : -1) : (pot > 0 ? b[2] / (double) pot : -1);
+            if (x >= 0) learn.sawBet(PokerLearn.seat(b[0], b[1], pkCx, pkCy), PokerLearn.bucket(street, x));
+        }
+        int act = spots == null ? -1 : spots.size();
+        if (street >= 1 && mine > 0 && mine > maxOther && act > 0) learn.ourBet(street, act);
+        learn.active(street, act);
+        boolean got = false;
+        if (bl == 5)
+            for (PokerVision.Card[] p : r.shown)
+                got |= learn.showdown(PokerLearn.seat((p[0].x + p[1].x) / 2, (p[0].y + p[1].y) / 2, pkCx, pkCy), p[0].card(), p[1].card());
+        if (got || pkHandNo % 5 == 0) learn.save(learnFile());
     }
 
     /** 130000 → "130K", 1800000 → "1.8M" */
@@ -793,7 +843,7 @@ public class CaptureService extends Service {
         return t.endsWith(".0") ? t.substring(0, t.length() - 2) : t;
     }
 
-    private static String pokerAdvice(int[] hand, int[] board, int opp, double e, double eRand, long pot, long toCall, boolean oppSeen) {
+    private static String pokerAdvice(int[] hand, int[] board, int opp, double e, double eRand, long pot, long toCall, boolean oppSeen, double foldRate) {
         String base = pokerAdviceBase(hand, board, opp, e, eRand);
         if (pot > 0 && toCall >= 0) {   // รู้เงินกองกลางแล้ว: ใช้คำแนะนำจากราคาที่ต้องจ่ายแทนแบบคร่าว ๆ
             int i = base.indexOf(" → ");
@@ -815,6 +865,8 @@ public class CaptureService extends Service {
             sb.append(" · กอง ").append(fmtAmt(pot)).append(" ไม่ต้องตาม ⇒ ");
             if (e >= 0.7 || ratio >= 2.0) sb.append("เดิมพัน ~").append(fmtAmt(Math.round(pot * 0.75))).append(" (3/4 กอง)");
             else if (ratio >= 1.4) sb.append("เดิมพัน ~").append(fmtAmt(Math.round(pot * 0.5))).append(" (ครึ่งกอง)");
+            else if (foldRate >= 0.5 && board.length >= 3)   // บอทเกมนี้หมอบง่าย: เดิมพันเล็ก ๆ ให้มันหมอบ
+                sb.append("เดิมพันลองเชิง ~").append(fmtAmt(Math.round(pot / 3.0))).append(" (บอทหมอบง่าย)");
             else sb.append("เช็ค");
         }
         return sb.toString();
