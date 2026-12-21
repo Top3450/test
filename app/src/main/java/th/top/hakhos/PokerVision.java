@@ -782,7 +782,7 @@ public final class PokerVision {
                 int h = Math.max(a.h(), b.h());
                 if (Math.abs(a.y0 - b.y0) > 0.32f * h || Math.abs(a.y1 - b.y1) > 0.32f * h) continue;
                 int gap = b.x0 - a.x1;
-                if (gap < -1 || gap > 0.4f * h || (a.w() > 0.6f * h && b.w() > 0.6f * h)) continue;
+                if (gap < -0.25f * h || gap > 0.4f * h || (a.w() > 0.6f * h && b.w() > 0.6f * h)) continue;   // ไพ่เอียง: กรอบตัว 1 กับ 0 ซ้อนกันได้นิดหน่อย
                 Blob m = new Blob();
                 m.cls = a.cls;
                 m.id = a.id;
@@ -1393,19 +1393,33 @@ public final class PokerVision {
         List<Card> rest = new ArrayList<>(all);
         rest.removeAll(board);
         r.boardMissing = 0;
+        // ไพ่ในมือ (แบบดัมมี่): แถวล่างสุดที่ต่ำกว่าไพ่กลางและมีไพ่ ≥ 2 ใบ → เอา 2 ใบที่อยู่ใกล้กันที่สุด
         Card h1 = null, h2 = null;
-        float best = -1e9f;
-        for (int i = 0; i < rest.size(); i++)
-            for (int j = i + 1; j < rest.size(); j++) {
-                Card a = rest.get(i), b = rest.get(j);
-                float q = b.h / a.h, hh = Math.max(a.h, b.h);
-                if (q < 0.75f || q > 1.33f || a.card() == b.card()) continue;
-                if (Math.abs(a.x - b.x) > hh * 2.4f || Math.abs(a.y - b.y) > hh * 0.9f) continue;
-                float my = (a.y + b.y) / 2;
-                if (boardY >= 0 && my <= boardY) continue;   // ไพ่เราอยู่ต่ำกว่าไพ่กลาง
-                float score = my * 10 - Math.abs((a.x + b.x) / 2 - cx);
-                if (score > best) { best = score; h1 = a; h2 = b; }
+        List<Card> below = new ArrayList<>();
+        for (Card c : rest) if (boardY < 0 || c.y > boardY + c.h * 0.3f) below.add(c);
+        Collections.sort(below, (p, q) -> Float.compare(q.y, p.y));   // ล่างสุดก่อน
+        for (Card a : below) {
+            List<Card> row = new ArrayList<>();
+            for (Card b : below) {
+                float q = b.h / a.h;
+                if (Math.abs(b.y - a.y) < Math.max(a.h, b.h) * 0.6f && q > 0.6f && q < 1.66f) row.add(b);
             }
+            if (row.size() < 2) continue;
+            float bd = Float.MAX_VALUE;
+            for (int i = 0; i < row.size(); i++)
+                for (int j = i + 1; j < row.size(); j++) {
+                    Card x = row.get(i), y = row.get(j);
+                    if (x.card() == y.card()) continue;
+                    float d = Math.abs(x.x - y.x) + Math.abs(x.y - y.y);
+                    if (d < bd) { bd = d; h1 = x; h2 = y; }
+                }
+            if (h1 != null) break;
+        }
+        // ยังไม่เจอ: ใช้ไพ่ในมือที่ตัวอ่านแยกไว้เอง (ถ้ามี 2 ใบและไม่อยู่ในแถวไพ่กลาง)
+        if (h1 == null && r.hand.size() == 2 && !board.contains(r.hand.get(0)) && !board.contains(r.hand.get(1)) && r.hand.get(0).card() != r.hand.get(1).card()) {
+            h1 = r.hand.get(0);
+            h2 = r.hand.get(1);
+        }
         // ไพ่ซ้ำ (ใบเดียวกันสองที่) = อ่านผิดแน่ ทิ้งใบในแถวกลาง
         if (h1 != null)
             for (int i = board.size() - 1; i >= 0; i--)
