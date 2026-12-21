@@ -697,12 +697,12 @@ public final class PokerVision {
         Card[] seenAt = new Card[52];
         for (Card c : cands) {
             // ไพ่ 1 สำรับมีใบละใบ: ถ้าซ้ำ ลองดอกสำรองสีเดียวกัน (ดอกที่ถูกบังมักอ่านสลับ ♦/♥ ♠/♣)
-            if (seen[c.card()] && c.alt >= 0 && !seen[c.rank * 4 + c.alt]) {
+            if (!keepDup && seen[c.card()] && c.alt >= 0 && !seen[c.rank * 4 + c.alt]) {
                 Card o = seenAt[c.card()];
                 boolean sameCard = Math.abs(o.x - c.x) < 4 * o.h && Math.abs(o.y - c.y) < 6 * o.h;   // อีกมุมของใบเดิม
                 if (!sameCard) c.suit = c.alt;
             }
-            if (seen[c.card()]) continue;
+            if (seen[c.card()] && !keepDup) continue;
             boolean overlap = false;
             for (Card o : out.all)
                 if (c.x < o.x + o.w && o.x < c.x + c.w && c.y < o.y + o.h && o.y < c.y + c.h) { overlap = true; break; }
@@ -1107,6 +1107,8 @@ public final class PokerVision {
     }
 
     public static boolean AMT_DBG;
+    /** โป๊กเกอร์: ไม่ตัดไพ่ที่ซ้ำรหัสตอนอ่าน (ไพ่จิ๋วในช่องแชต/ประวัติอาจซ้ำกับไพ่ในมือ) ให้ holdemFilter เลือกตามตำแหน่งแทน */
+    public boolean keepDup;
 
     /** เงินบนโต๊ะ: x, y (ตำแหน่งชิป), value, dark (ป้ายพื้นเข้ม) */
     public static final class Amount {
@@ -1382,7 +1384,13 @@ public final class PokerVision {
      * อะไรที่ไม่เข้าโครงนี้ (เลขเลเวล ป้ายเงิน รูปผู้เล่น ปุ่ม) ทิ้งหมด ไม่วาดกรอบ ไม่เอาไปคิด
      */
     public static void holdemFilter(Read r, float cx) {
-        List<Card> all = new ArrayList<>(r.all);
+        holdemFilter(r, cx, 0, 0);
+    }
+
+    public static void holdemFilter(Read r, float cx, float ft, float fh) {
+        // ไพ่จิ๋ว (ประวัติไพ่ในช่องแชต ไอคอน) ไม่ใช่ไพ่บนโต๊ะ
+        List<Card> all = new ArrayList<>();
+        for (Card c : r.all) if (fh <= 0 || c.h >= fh * 0.045f) all.add(c);
         List<Card> board = new ArrayList<>();
         float bestScore = -1e9f;
         for (Card a : all) {
@@ -1402,6 +1410,7 @@ public final class PokerVision {
                 chain.add(b);
             }
             if (!chain.contains(a) || chain.size() < 3) continue;
+            if (fh > 0 && (a.y < ft + fh * 0.12f || a.y > ft + fh * 0.75f)) continue;   // ไพ่กลางอยู่กลางโต๊ะ
             while (chain.size() > 5) {   // เกิน 5: ตัดใบที่ห่างกลางโต๊ะที่สุด
                 Card f = Math.abs(chain.get(0).x - cx) > Math.abs(chain.get(chain.size() - 1).x - cx) ? chain.get(0) : chain.get(chain.size() - 1);
                 chain.remove(f);
@@ -1419,8 +1428,10 @@ public final class PokerVision {
         r.boardMissing = 0;
         // ไพ่ในมือ (แบบดัมมี่): แถวล่างสุดที่ต่ำกว่าไพ่กลางและมีไพ่ ≥ 2 ใบ → เอา 2 ใบที่อยู่ใกล้กันที่สุด
         Card h1 = null, h2 = null;
+        float boardH = 0;
+        for (Card b : board) boardH = Math.max(boardH, b.h);
         List<Card> below = new ArrayList<>();
-        for (Card c : rest) if (boardY < 0 || c.y > boardY + c.h * 0.3f) below.add(c);
+        for (Card c : rest) if ((boardY < 0 || c.y > boardY + c.h * 0.3f) && c.h >= boardH * 0.45f) below.add(c);
         Collections.sort(below, (p, q) -> Float.compare(q.y, p.y));   // ล่างสุดก่อน
         for (Card a : below) {
             List<Card> row = new ArrayList<>();

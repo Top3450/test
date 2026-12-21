@@ -445,11 +445,12 @@ public class CaptureService extends Service {
                 FH = Math.min(h - T, Math.round(sp.getFloat(orient + "pk_h", 0)));
                 frame = new float[]{L, T, FW, FH};
             }
+            pv.keepDup = sp.getInt("mode", 0) == 4;
             r = pv.read(P, L, T, FW, FH);
             overlay.holdem = sp.getInt("mode", 0) == 4;
             if (sp.getInt("mode", 0) == 4) {
                 if (PokerVision.boardRowCount(r) < 5) pv.readDimmed(r, P, L, T, FW, FH);   // ไพ่ที่เกมหรี่ไว้
-                PokerVision.holdemFilter(r, L + FW / 2f);   // ทิ้งสิ่งที่ไม่ใช่ไพ่กลาง/ไพ่ในมือ
+                PokerVision.holdemFilter(r, L + FW / 2f, T, FH);   // ทิ้งสิ่งที่ไม่ใช่ไพ่กลาง/ไพ่ในมือ
                 // โป๊กเกอร์: เงินที่มีชิปฟ้าอยู่หน้า (ป้ายเข้ม = กองกลาง ป้ายสว่าง = เงินที่แต่ละคนลงรอบนี้) และนับบอทที่ยังถือไพ่คว่ำ
                 float ch = 0, bx = L + FW / 2f, bBottom = T + FH / 2f;
                 if (!r.board.isEmpty()) {
