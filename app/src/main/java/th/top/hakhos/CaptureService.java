@@ -446,6 +446,7 @@ public class CaptureService extends Service {
             }
             r = pv.read(P, L, T, FW, FH);
             if (sp.getInt("mode", 0) == 4) {
+                PokerVision.holdemFilter(r, L + FW / 2f);   // ทิ้งสิ่งที่ไม่ใช่ไพ่กลาง/ไพ่ในมือ
                 // โป๊กเกอร์: เงินที่มีชิปฟ้าอยู่หน้า (ป้ายเข้ม = กองกลาง ป้ายสว่าง = เงินที่แต่ละคนลงรอบนี้) และนับบอทที่ยังถือไพ่คว่ำ
                 float ch = 0, bx = L + FW / 2f, bBottom = T + FH / 2f;
                 if (!r.board.isEmpty()) {

@@ -1350,4 +1350,78 @@ public final class PokerVision {
     private static boolean pureWhite(int c) {
         return Math.min((c >> 16) & 255, Math.min((c >> 8) & 255, c & 255)) >= 200;
     }
+
+    /**
+     * โป๊กเกอร์มีโครงแน่นอน: ไพ่กลาง 3–5 ใบเรียงแถวเดียวขนาดเท่ากัน และไพ่ในมือเรา 2 ใบติดกัน (อยู่ต่ำกว่าไพ่กลาง)
+     * อะไรที่ไม่เข้าโครงนี้ (เลขเลเวล ป้ายเงิน รูปผู้เล่น ปุ่ม) ทิ้งหมด ไม่วาดกรอบ ไม่เอาไปคิด
+     */
+    public static void holdemFilter(Read r, float cx) {
+        List<Card> all = new ArrayList<>(r.all);
+        List<Card> board = new ArrayList<>();
+        float bestScore = -1e9f;
+        for (Card a : all) {
+            List<Card> row = new ArrayList<>();
+            for (Card b : all) {
+                float q = b.h / a.h;
+                if (Math.abs(b.y - a.y) < a.h * 0.35f && q > 0.8f && q < 1.25f) row.add(b);
+            }
+            Collections.sort(row, (p, q) -> Float.compare(p.x, q.x));
+            // ตัดเป็นช่วงที่ติดกัน (ห่างกันไม่เกิน ~2 เท่าความสูงมุมไพ่) แล้วเอาช่วงที่มี a
+            List<Card> chain = new ArrayList<>();
+            for (Card b : row) {
+                if (!chain.isEmpty() && b.x - chain.get(chain.size() - 1).x > a.h * 2.2f) {
+                    if (chain.contains(a)) break;
+                    chain.clear();
+                }
+                chain.add(b);
+            }
+            if (!chain.contains(a) || chain.size() < 3) continue;
+            while (chain.size() > 5) {   // เกิน 5: ตัดใบที่ห่างกลางโต๊ะที่สุด
+                Card f = Math.abs(chain.get(0).x - cx) > Math.abs(chain.get(chain.size() - 1).x - cx) ? chain.get(0) : chain.get(chain.size() - 1);
+                chain.remove(f);
+            }
+            float mx = 0;
+            for (Card b : chain) mx += b.x;
+            mx /= chain.size();
+            float score = chain.size() * 10000f - Math.abs(mx - cx);
+            if (score > bestScore) { bestScore = score; board = new ArrayList<>(chain); }
+        }
+        float boardY = -1;
+        for (Card b : board) boardY = Math.max(boardY, b.y);
+        List<Card> rest = new ArrayList<>(all);
+        rest.removeAll(board);
+        Card h1 = null, h2 = null;
+        float best = -1e9f;
+        for (int i = 0; i < rest.size(); i++)
+            for (int j = i + 1; j < rest.size(); j++) {
+                Card a = rest.get(i), b = rest.get(j);
+                float q = b.h / a.h, hh = Math.max(a.h, b.h);
+                if (q < 0.75f || q > 1.33f || a.card() == b.card()) continue;
+                if (Math.abs(a.x - b.x) > hh * 2.4f || Math.abs(a.y - b.y) > hh * 0.9f) continue;
+                float my = (a.y + b.y) / 2;
+                if (boardY >= 0 && my <= boardY) continue;   // ไพ่เราอยู่ต่ำกว่าไพ่กลาง
+                float score = my * 10 - Math.abs((a.x + b.x) / 2 - cx);
+                if (score > best) { best = score; h1 = a; h2 = b; }
+            }
+        // ไพ่ซ้ำ (ใบเดียวกันสองที่) = อ่านผิดแน่ ทิ้งใบในแถวกลาง
+        if (h1 != null)
+            for (int i = board.size() - 1; i >= 0; i--)
+                if (board.get(i).card() == h1.card() || board.get(i).card() == h2.card()) board.remove(i);
+        r.board.clear();
+        r.board.addAll(board);
+        r.hand.clear();
+        if (h1 != null) {
+            if (h1.x <= h2.x) { r.hand.add(h1); r.hand.add(h2); } else { r.hand.add(h2); r.hand.add(h1); }
+        }
+        r.all.clear();
+        r.all.addAll(r.board);
+        r.all.addAll(r.hand);
+        // กรอบพื้นขาว: เก็บเฉพาะที่มีไพ่ที่เชื่อจริงอยู่
+        List<int[]> keep = new ArrayList<>();
+        for (int[] ar : r.areas)
+            for (Card c : r.all)
+                if (c.x + c.w > ar[0] && c.x < ar[0] + ar[2] && c.y + c.h > ar[1] && c.y < ar[1] + ar[3]) { keep.add(ar); break; }
+        r.areas.clear();
+        r.areas.addAll(keep);
+    }
 }
