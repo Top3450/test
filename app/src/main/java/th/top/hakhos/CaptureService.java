@@ -420,6 +420,8 @@ public class CaptureService extends Service {
         float[] frame = null;
         int deckNow = -1, buttons = 0, headC = -1;
         int[] botCards = null;
+        long potAmt = -1, callAmt = -1, betsSum = 0;
+        int activeOpp = -1;
         try {
             Image.Plane plane = img.getPlanes()[0];
             final ByteBuffer buf = plane.getBuffer();
@@ -443,6 +445,34 @@ public class CaptureService extends Service {
                 frame = new float[]{L, T, FW, FH};
             }
             r = pv.read(P, L, T, FW, FH);
+            if (sp.getInt("mode", 0) == 4) {
+                // โป๊กเกอร์: เงินที่มีชิปฟ้าอยู่หน้า (ป้ายเข้ม = กองกลาง ป้ายสว่าง = เงินที่แต่ละคนลงรอบนี้) และนับบอทที่ยังถือไพ่คว่ำ
+                float ch = 0, bx = L + FW / 2f, bBottom = T + FH / 2f;
+                if (!r.board.isEmpty()) {
+                    float sx = 0;
+                    bBottom = 0;
+                    for (PokerVision.Card c : r.board) { ch = Math.max(ch, c.h); sx += c.x; bBottom = Math.max(bBottom, c.y + c.h * 1.5f); }
+                    bx = sx / r.board.size();
+                } else for (PokerVision.Card c : r.hand) ch = Math.max(ch, c.h * 0.8f);
+                java.util.List<PokerVision.Amount> am = pv.readAmounts(P, L, T, FW, FH);
+                long maxOther = 0, mine = 0;
+                float bestD = Float.MAX_VALUE;
+                for (PokerVision.Amount a : am) {
+                    if (a.dark) {
+                        float d = Math.abs(a.x - bx);
+                        if (d < bestD) { bestD = d; potAmt = a.value; }
+                    }
+                }
+                for (PokerVision.Amount a : am) {
+                    if (a.dark) continue;
+                    betsSum += a.value;
+                    boolean me = a.y > bBottom && Math.abs(a.x - (L + FW / 2f)) < FW * 0.25f;
+                    if (me) mine = Math.max(mine, a.value);
+                    else maxOther = Math.max(maxOther, a.value);
+                }
+                if (potAmt >= 0 || betsSum > 0) callAmt = Math.max(0, maxOther - mine);
+                if (ch > 0) activeOpp = PokerVision.countActiveBacks(P, L, T, FW, FH, ch);
+            }
             if (sp.getInt("mode", 0) == 7) {
                 // ไพ่หลังสีแดงมีตัวเลข: ใบใหญ่ = กองจั่ว ใบเล็ก (เล็กกว่ามุมตัวเลขไพ่บนโต๊ะ) = จำนวนไพ่ในมือบอท
                 java.util.List<int[]> backs = pv.readBacks(P, L, T, FW, FH);
@@ -483,6 +513,7 @@ public class CaptureService extends Service {
         sg.append('|');
         for (PokerVision.Card c : r.board) sg.append(c.card()).append(',');
         sg.append('|').append(deckNow).append('|').append(buttons >= 2).append('|').append(java.util.Arrays.toString(botCards)).append('|').append(headC);
+        sg.append('|').append(potAmt).append('|').append(callAmt).append('|').append(betsSum).append('|').append(activeOpp);
         final String sig = sg.toString();
         final int deck = deckNow, phase = buttons >= 2 ? 1 : 0, headSeen = headC;
         final int[] botsSeen = botCards;
@@ -586,7 +617,10 @@ public class CaptureService extends Service {
         final int[] hand = {r.hand.get(0).card(), r.hand.get(1).card()};
         final int[] board = new int[r.board.size()];
         for (int i = 0; i < board.length; i++) board[i] = r.board.get(i).card();
-        final int opp = Math.max(1, sp.getInt("pkOpp", 1));
+        // คู่แข่ง = บอทที่ยังถือไพ่คว่ำอยู่ (นับจากจอ) ถ้านับไม่ได้ใช้ที่ตั้งไว้
+        final int opp = activeOpp >= 1 && activeOpp <= 9 ? activeOpp : Math.max(1, sp.getInt("pkOpp", 1));
+        final boolean oppSeen = activeOpp >= 1 && activeOpp <= 9;
+        final long potAll = potAmt >= 0 || betsSum > 0 ? Math.max(0, potAmt) + betsSum : -1, toCall = callAmt;
         final long g = ++pkGen;
         pkBanner = "กำลังคิด…";
         ui.post(() -> overlay.setPoker(fr, boxes, labs, "กำลังคิด…", ar));
@@ -600,7 +634,7 @@ public class CaptureService extends Service {
             double e = PokerEval.equityRange(hand, board, opp, 25000, rnd, top);
             double eRand = top < 0.999 ? PokerEval.equity(hand, board, opp, 25000, rnd) : e;
             if (g != pkGen) return;
-            String text = pokerAdvice(hand, board, opp, e, eRand);
+            String text = pokerAdvice(hand, board, opp, e, eRand, potAll, toCall, oppSeen);
             pkBanner = text;
             ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
         });
@@ -668,7 +702,47 @@ public class CaptureService extends Service {
         return sb.toString();
     }
 
-    private static String pokerAdvice(int[] hand, int[] board, int opp, double e, double eRand) {
+    /** 130000 → "130K", 1800000 → "1.8M" */
+    private static String fmtAmt(long v) {
+        if (v >= 1_000_000_000L) return trimNum(v / 1e9) + "B";
+        if (v >= 1_000_000L) return trimNum(v / 1e6) + "M";
+        if (v >= 1000L) return trimNum(v / 1e3) + "K";
+        return String.valueOf(v);
+    }
+
+    private static String trimNum(double d) {
+        String t = String.format(java.util.Locale.US, d >= 100 ? "%.0f" : "%.1f", d);
+        return t.endsWith(".0") ? t.substring(0, t.length() - 2) : t;
+    }
+
+    private static String pokerAdvice(int[] hand, int[] board, int opp, double e, double eRand, long pot, long toCall, boolean oppSeen) {
+        String base = pokerAdviceBase(hand, board, opp, e, eRand);
+        if (pot > 0 && toCall >= 0) {   // รู้เงินกองกลางแล้ว: ใช้คำแนะนำจากราคาที่ต้องจ่ายแทนแบบคร่าว ๆ
+            int i = base.indexOf(" → ");
+            if (i >= 0) base = base.substring(0, i);
+        }
+        StringBuilder sb = new StringBuilder(base);
+        if (oppSeen) sb.append(" · บอทยังไม่หมอบ ").append(opp).append(" ตัว");
+        if (pot > 0 && toCall > 0) {
+            // ราคาที่ต้องจ่าย: ต้องตาม X เพื่อลุ้นกอง pot → ต้องชนะอย่างน้อย X / (pot + X)
+            double need = toCall / (double) (pot + toCall);
+            sb.append(" · กอง ").append(fmtAmt(pot)).append(" ต้องตาม ").append(fmtAmt(toCall)).append(" → ต้องชนะ ≥ ").append(Math.round(need * 100))
+                    .append("% เรามี ").append(Math.round(e * 100)).append("% ⇒ ");
+            if (e >= Math.max(need * 1.6, 0.5)) sb.append("เพิ่ม ~").append(fmtAmt(Math.round((pot + toCall) * 0.75))).append(" (3/4 กอง)");
+            else if (e >= need + 0.03) sb.append("ตาม (คุ้ม)");
+            else if (e >= need - 0.03) sb.append("ก้ำกึ่ง ตามได้ถ้าเงินที่เหลือในกองยังเยอะ");
+            else sb.append("หมอบ (ไม่คุ้ม)");
+        } else if (pot > 0 && toCall == 0) {
+            double ratio = e * (opp + 1);
+            sb.append(" · กอง ").append(fmtAmt(pot)).append(" ไม่ต้องตาม ⇒ ");
+            if (e >= 0.7 || ratio >= 2.0) sb.append("เดิมพัน ~").append(fmtAmt(Math.round(pot * 0.75))).append(" (3/4 กอง)");
+            else if (ratio >= 1.4) sb.append("เดิมพัน ~").append(fmtAmt(Math.round(pot * 0.5))).append(" (ครึ่งกอง)");
+            else sb.append("เช็ค");
+        }
+        return sb.toString();
+    }
+
+    private static String pokerAdviceBase(int[] hand, int[] board, int opp, double e, double eRand) {
         StringBuilder sb = new StringBuilder("มือ ");
         sb.append(PokerEval.name(hand[0])).append(' ').append(PokerEval.name(hand[1]));
         if (board.length == 0) {

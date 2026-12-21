@@ -52,6 +52,8 @@ public final class PokerVision {
     }
 
     private final List<Tmpl> rankT = new ArrayList<>(), suitT = new ArrayList<>(), digitT = new ArrayList<>();
+    /** ตัวเลขจำนวนเงิน: 0–9, K = 10, M = 11, B = 12 */
+    private final List<Tmpl> amtT = new ArrayList<>();
     /** ตัวเลขที่จำจากเกมนี้เอง (อ่านมั่นใจมาก) ใช้คู่กับแม่แบบ ทำให้อ่านเกมนี้แม่นขึ้นเรื่อย ๆ */
     private final List<Tmpl> learned = new ArrayList<>();
     /** รูปดอกของเกมนี้ที่รู้คำตอบแล้ว */
@@ -88,6 +90,14 @@ public final class PokerVision {
                 boolean[] m = r.render(String.valueOf(k), f, 0, wh);
                 Tmpl t = tmpl(k, m, wh[0], wh[1]);
                 if (t != null) digitT.add(t);
+            }
+        amtT.addAll(digitT);
+        String[] sfx = {"K", "M", "B"};
+        for (int f = 0; f < fonts; f++)
+            for (int k = 0; k < 3; k++) {
+                boolean[] m = r.render(sfx[k], f, 0, wh);
+                Tmpl t = tmpl(10 + k, m, wh[0], wh[1]);
+                if (t != null) amtT.add(t);
             }
         // มุมล่างขวา (กลับหัว): อ่านไพ่ที่เห็นแค่ครึ่งล่างได้
         float[] flips = {180, 172, 188};
@@ -1092,5 +1102,252 @@ public final class PokerVision {
             r.hand.add(h1);
             r.hand.add(h2);
         }
+    }
+
+    public static boolean AMT_DBG;
+
+    /** เงินบนโต๊ะ: x, y (ตำแหน่งชิป), value, dark (ป้ายพื้นเข้ม) */
+    public static final class Amount {
+        public int x, y, h;
+        public long value;
+        public boolean dark;
+    }
+
+    private static boolean chipBlue(int c) {
+        int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+        return b >= 130 && b - r >= 90 && r <= 100 && g >= 45 && g <= 140;
+    }
+
+    /**
+     * ตัวเลขเงินที่มีชิปสีฟ้าอยู่ข้างหน้า (กองกลาง เงินที่แต่ละคนลง) อ่านเป็นตัวเลขจริง เช่น 130,000 / 90K / 1.8M
+     */
+    public List<Amount> readAmounts(BoardReader.Pixels P, int fl, int ft, int fw, int fh) {
+        List<Amount> out = new ArrayList<>();
+        final int st = 2;
+        int gw = fw / st, gh = fh / st;
+        if (gw < 10 || gh < 10 || amtT.isEmpty()) return out;
+        boolean[] m = new boolean[gw * gh];
+        for (int gy = 0; gy < gh; gy++)
+            for (int gx = 0; gx < gw; gx++) m[gy * gw + gx] = chipBlue(P.rgb(fl + gx * st, ft + gy * st));
+        int[] lab = new int[gw * gh], stack = new int[gw * gh];
+        int nl = 0;
+        for (int i = 0; i < m.length; i++) {
+            if (!m[i] || lab[i] != 0) continue;
+            nl++;
+            int sp = 0, cnt = 0, x0 = gw, y0 = gh, x1 = 0, y1 = 0;
+            stack[sp++] = i;
+            lab[i] = nl;
+            while (sp > 0) {
+                int c = stack[--sp];
+                cnt++;
+                int cx = c % gw, cy = c / gw;
+                if (cx < x0) x0 = cx;
+                if (cx > x1) x1 = cx;
+                if (cy < y0) y0 = cy;
+                if (cy > y1) y1 = cy;
+                if (cx > 0 && m[c - 1] && lab[c - 1] == 0) { lab[c - 1] = nl; stack[sp++] = c - 1; }
+                if (cx < gw - 1 && m[c + 1] && lab[c + 1] == 0) { lab[c + 1] = nl; stack[sp++] = c + 1; }
+                if (cy > 0 && m[c - gw] && lab[c - gw] == 0) { lab[c - gw] = nl; stack[sp++] = c - gw; }
+                if (cy < gh - 1 && m[c + gw] && lab[c + gw] == 0) { lab[c + gw] = nl; stack[sp++] = c + gw; }
+            }
+            int bw = (x1 - x0 + 1) * st, bh = (y1 - y0 + 1) * st;
+            float asp = bw / (float) bh;
+            if (bh < 16 || bh > 120 || asp < 0.7f || asp > 1.4f || cnt * st * st < bw * bh * 0.35f) continue;
+            int ext = bh / 4;   // ตัวเลขอาจสูงเลยชิปนิดหน่อย
+            Amount a = readAmountRight(P, fl + x1 * st + st, ft + y0 * st - ext, bh + 2 * ext, fl + fw);
+            if (a == null) continue;
+            a.x = fl + x0 * st + bw / 2;
+            a.y = ft + y0 * st + bh / 2;
+            a.h = bh;
+            out.add(a);
+        }
+        return out;
+    }
+
+    private static int lum(int c) {
+        return (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10;
+    }
+
+    /** อ่านตัวเลขทางขวาของชิป (สูงเท่าชิป ยาวได้ ~7 เท่า) */
+    private Amount readAmountRight(BoardReader.Pixels P, int x0, int y0, int h, int xmax) {
+        int w = Math.min(h * 7, xmax - x0);
+        if (w < h) return null;
+        // พื้นป้าย = ค่าความสว่างกลาง ๆ ของแถบ (ตัวเลขกินพื้นที่ไม่ถึงครึ่ง)
+        int[] hist = new int[256];
+        int n = 0;
+        for (int y = h / 4; y < h * 3 / 4; y += 2)
+            for (int x = 0; x < Math.min(w, h); x += 2) { hist[lum(P.rgb(x0 + x, y0 + y))]++; n++; }
+        int acc = 0, med = 0;
+        for (int v = 0; v < 256; v++) { acc += hist[v]; if (acc * 2 >= n) { med = v; break; } }
+        boolean dark = med < 128;
+        boolean[] t = new boolean[w * h];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                int l = lum(P.rgb(x0 + x, y0 + y));
+                t[y * w + x] = dark ? l >= Math.max(150, med + 70) : l <= Math.min(110, med - 70);
+            }
+        int[] id = new int[w * h], st = new int[w * h];
+        int nid = 0;
+        List<int[]> blobs = new ArrayList<>();
+        for (int i = 0; i < t.length; i++) {
+            if (!t[i] || id[i] != 0) continue;
+            nid++;
+            int sp = 0, cnt = 0, bx0 = w, by0 = h, bx1 = -1, by1 = -1;
+            st[sp++] = i;
+            id[i] = nid;
+            while (sp > 0) {
+                int c = st[--sp];
+                cnt++;
+                int cx = c % w, cy = c / w;
+                if (cx < bx0) bx0 = cx;
+                if (cx > bx1) bx1 = cx;
+                if (cy < by0) by0 = cy;
+                if (cy > by1) by1 = cy;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int nx = cx + dx, ny = cy + dy;
+                        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                        int j = ny * w + nx;
+                        if (t[j] && id[j] == 0) { id[j] = nid; st[sp++] = j; }
+                    }
+            }
+            if (by0 == 0 || by1 == h - 1 || cnt < 4) continue;   // แตะขอบบนล่าง = พื้นโต๊ะ ไม่ใช่ตัวอักษร
+            blobs.add(new int[]{bx0, by0, bx1, by1, nid, cnt});
+        }
+        if (blobs.isEmpty()) return null;
+        Collections.sort(blobs, (p, q) -> p[0] - q[0]);
+        int maxH = 0;
+        for (int[] b : blobs) maxH = Math.max(maxH, b[3] - b[1] + 1);
+        if (maxH < h * 0.3f) return null;
+        // เก็บตัวอักษรที่ติดกันเป็นแถวเดียว เริ่มจากใกล้ชิป หยุดเมื่อเว้นช่องห่างเกิน
+        StringBuilder sb = new StringBuilder();
+        int lastX = -1;
+        float tot = 0;
+        int glyphs = 0;
+        for (int[] b : blobs) {
+            int bh = b[3] - b[1] + 1, bw = b[2] - b[0] + 1;
+            if (lastX < 0 && b[0] > h * 1.2f) break;
+            if (lastX >= 0 && b[0] - lastX > maxH * 0.9f) break;
+            if (bh < maxH * 0.45f) {   // จุด / คอมม่า (ก่อนตัวเลขตัวแรก = เศษชิป ข้ามไป)
+                if (glyphs > 0) { sb.append('.'); lastX = b[2]; }
+                continue;
+            }
+            if (bh < maxH * 0.75f) { if (glyphs > 0) lastX = b[2]; continue; }
+            boolean[] g = new boolean[bw * bh];
+            for (int y = 0; y < bh; y++)
+                for (int x = 0; x < bw; x++) g[y * bw + x] = id[(b[1] + y) * w + b[0] + x] == b[4];
+            float[] f = grid(g, bw, 0, 0, bw, bh);
+            int hl = holes(g, bw, bh);
+            float asp = bw / (float) bh, bd = 1e9f;
+            int lb = -1;
+            for (Tmpl tp : amtT) {
+                float d = dist(f, asp, hl, tp);
+                if (d < bd) { bd = d; lb = tp.label; }
+            }
+            if (bd > 0.5f) break;
+            tot += bd;
+            glyphs++;
+            sb.append(lb < 10 ? (char) ('0' + lb) : "KMB".charAt(lb - 10));
+            lastX = b[2];
+            if (lb >= 10) break;
+        }
+        long v = parseAmount(sb.toString());
+        if (v < 0 || glyphs == 0) return null;
+        Amount a = new Amount();
+        a.value = v;
+        a.dark = dark;
+        return a;
+    }
+
+    /** "130.000" (คอมม่าอ่านเป็นจุดก็ได้) / "90K" / "1.8M" → ตัวเลข */
+    static long parseAmount(String s) {
+        if (s.isEmpty() || !Character.isDigit(s.charAt(0))) return -1;
+        long mult = 1;
+        char last = s.charAt(s.length() - 1);
+        if (last == 'K') mult = 1000;
+        else if (last == 'M') mult = 1000000;
+        else if (last == 'B') mult = 1000000000L;
+        String num = mult > 1 ? s.substring(0, s.length() - 1) : s;
+        while (num.endsWith(".")) num = num.substring(0, num.length() - 1);
+        String[] parts = num.split("\\.");
+        // ถ้าทุกกลุ่มหลังจุดยาว 3 หลัก = คั่นหลักพัน ไม่ใช่ทศนิยม
+        boolean thousands = parts.length > 1;
+        for (int i = 1; i < parts.length; i++) if (parts[i].length() != 3) thousands = false;
+        try {
+            if (parts.length == 1 || thousands) return Long.parseLong(num.replace(".", "")) * mult;
+            if (parts.length == 2) return Math.round(Double.parseDouble(num) * mult);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+        return -1;
+    }
+
+    /**
+     * นับคู่แข่งที่ยังไม่หมอบ: ไพ่หลังสีแดงคว่ำ 2 ใบหน้าที่นั่ง (ไม่อยู่บนหน้าไพ่ขาว) จับกลุ่มละคน
+     */
+    public static int countActiveBacks(BoardReader.Pixels P, int fl, int ft, int fw, int fh, float cardH) {
+        final int st = 3;
+        int gw = fw / st, gh = fh / st;
+        if (gw < 10 || gh < 10 || cardH <= 0) return -1;
+        boolean[] m = new boolean[gw * gh];
+        for (int gy = 0; gy < gh; gy++)
+            for (int gx = 0; gx < gw; gx++) {
+                int c = P.rgb(fl + gx * st, ft + gy * st), r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+                m[gy * gw + gx] = r >= 130 && r - g >= 45 && r - b >= 45 && g <= 130;
+            }
+        int[] lab = new int[gw * gh], stack = new int[gw * gh];
+        int nl = 0;
+        List<float[]> cs = new ArrayList<>();
+        for (int i = 0; i < m.length; i++) {
+            if (!m[i] || lab[i] != 0) continue;
+            nl++;
+            int sp = 0, cnt = 0, x0 = gw, y0 = gh, x1 = 0, y1 = 0;
+            stack[sp++] = i;
+            lab[i] = nl;
+            while (sp > 0) {
+                int c = stack[--sp];
+                cnt++;
+                int cx = c % gw, cy = c / gw;
+                if (cx < x0) x0 = cx;
+                if (cx > x1) x1 = cx;
+                if (cy < y0) y0 = cy;
+                if (cy > y1) y1 = cy;
+                if (cx > 0 && m[c - 1] && lab[c - 1] == 0) { lab[c - 1] = nl; stack[sp++] = c - 1; }
+                if (cx < gw - 1 && m[c + 1] && lab[c + 1] == 0) { lab[c + 1] = nl; stack[sp++] = c + 1; }
+                if (cy > 0 && m[c - gw] && lab[c - gw] == 0) { lab[c - gw] = nl; stack[sp++] = c - gw; }
+                if (cy < gh - 1 && m[c + gw] && lab[c + gw] == 0) { lab[c + gw] = nl; stack[sp++] = c + gw; }
+            }
+            int bw = (x1 - x0 + 1) * st, bh = (y1 - y0 + 1) * st;
+            if (bh < cardH * 0.25f || bh > cardH * 0.9f || bw > bh * 2.5f || bw < bh * 0.4f || cnt * st * st < bw * bh * 0.35f) continue;
+            // รอบ ๆ ต้องไม่ใช่หน้าไพ่ขาว (กันดอกโพแดง/ข้าวหลามตัดบนหน้าไพ่)
+            int px = fl + x0 * st, py = ft + y0 * st, pad = Math.max(4, bh / 6), wht = 0, tot = 0;
+            for (int x = px - pad; x <= px + bw + pad; x += 3) {
+                tot += 2;
+                if (pureWhite(P.rgb(x, py - pad))) wht++;
+                if (pureWhite(P.rgb(x, py + bh + pad))) wht++;
+            }
+            for (int y = py - pad; y <= py + bh + pad; y += 3) {
+                tot += 2;
+                if (pureWhite(P.rgb(px - pad, y))) wht++;
+                if (pureWhite(P.rgb(px + bw + pad, y))) wht++;
+            }
+            if (wht > tot * 0.3f) continue;
+            cs.add(new float[]{px + bw / 2f, py + bh / 2f, bh});
+        }
+        // ไพ่ 2 ใบของคนเดียวกันอยู่ติดกัน: รวมเป็นกลุ่ม
+        int groups = 0;
+        boolean[] used = new boolean[cs.size()];
+        for (int i = 0; i < cs.size(); i++) {
+            if (used[i]) continue;
+            groups++;
+            used[i] = true;
+            for (int j = i + 1; j < cs.size(); j++)
+                if (!used[j] && Math.abs(cs.get(i)[0] - cs.get(j)[0]) < cs.get(i)[2] * 1.6f && Math.abs(cs.get(i)[1] - cs.get(j)[1]) < cs.get(i)[2] * 0.6f) used[j] = true;
+        }
+        return groups;
+    }
+
+    private static boolean pureWhite(int c) {
+        return Math.min((c >> 16) & 255, Math.min((c >> 8) & 255, c & 255)) >= 200;
     }
 }
