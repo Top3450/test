@@ -421,6 +421,7 @@ public class CaptureService extends Service {
         int deckNow = -1, buttons = 0, headC = -1;
         int[] botCards = null;
         long potAmt = -1, callAmt = -1, betsSum = 0;
+        final java.util.List<float[]> oppBets = new java.util.ArrayList<>();
         int activeOpp = -1;
         try {
             Image.Plane plane = img.getPlanes()[0];
@@ -470,7 +471,7 @@ public class CaptureService extends Service {
                     betsSum += a.value;
                     boolean me = a.y > bBottom && Math.abs(a.x - (L + FW / 2f)) < FW * 0.25f;
                     if (me) mine = Math.max(mine, a.value);
-                    else maxOther = Math.max(maxOther, a.value);
+                    else { maxOther = Math.max(maxOther, a.value); oppBets.add(new float[]{a.x, a.y, a.value, a.h}); }
                 }
                 if (potAmt >= 0 || betsSum > 0) callAmt = Math.max(0, maxOther - mine);
                 if (ch > 0) activeOpp = PokerVision.countActiveBacks(P, L, T, FW, FH, ch);
@@ -624,6 +625,39 @@ public class CaptureService extends Service {
         final boolean oppSeen = activeOpp >= 1 && activeOpp <= 9;
         final int boardMiss = r.boardMissing;
         final long potAll = potAmt >= 0 || betsSum > 0 ? Math.max(0, potAmt) + betsSum : -1, toCall = callAmt;
+        // มือใหม่: ไพ่ในมือเราเปลี่ยน หรือไพ่กลางหายไป
+        int hk = hand[0] * 52 + hand[1];
+        if (hk != pkLastHole || board.length < pkLastBoardN) pkHandNo++;
+        pkLastHole = hk;
+        pkLastBoardN = board.length;
+        // เงินที่บอทลง → เดาว่าถือไพ่ดีแค่ไหน (ลงหนักเทียบกอง = ไพ่ดี) + นิสัยของที่นั่งนั้น
+        long potBefore = Math.max(0, potAmt);
+        float minBet = Float.MAX_VALUE;
+        for (float[] b : oppBets) minBet = Math.min(minBet, b[2]);
+        int street0 = board.length == 0 ? 0 : board.length == 3 ? 1 : board.length == 4 ? 2 : 3;
+        java.util.List<double[]> reads = new java.util.ArrayList<>();   // {top, ratio, bet, habit}
+        for (float[] b : oppBets) {
+            Seat st = seatFor(b[0], b[1], b[3]);
+            double ratio = potBefore > 0 ? b[2] / (double) potBefore : -1;
+            double top;
+            if (street0 == 0) {   // ก่อนเปิดไพ่กลาง: เทียบกับเงินที่ลงน้อยสุดบนโต๊ะ (ประมาณบิ๊กบลายด์)
+                double x = minBet > 0 && minBet < Float.MAX_VALUE ? b[2] / minBet : 1;
+                top = x >= 6 ? 0.08 : x >= 3 ? 0.15 : x >= 2 ? 0.25 : 1.0;
+                ratio = x;
+            } else if (ratio < 0) top = 0.5;
+            else top = ratio > 1.0 ? 0.12 : ratio > 0.66 ? 0.22 : ratio > 0.33 ? 0.38 : 0.6;
+            boolean big = street0 == 0 ? ratio >= 3 : ratio > 0.66;
+            if (st.lastHand != pkHandNo) { st.lastHand = pkHandNo; if (st.firstHand < 0) st.firstHand = pkHandNo; }
+            if (big && st.lastBig != pkHandNo) { st.lastBig = pkHandNo; st.big++; }
+            int seen = pkHandNo - st.firstHand + 1;
+            double freq = st.big / (double) Math.max(1, seen);
+            int habit = 0;
+            if (seen >= 5 && freq > 0.35) { top = Math.min(1, top * 1.8); habit = 1; }        // ลงหนักบ่อย = บลัฟบ่อย
+            else if (seen >= 8 && freq < 0.1 && big) { top *= 0.7; habit = 2; }            // นาน ๆ ลงหนักที = ไพ่ดีจริง
+            reads.add(new double[]{top, ratio, b[2], habit});
+        }
+        java.util.Collections.sort(reads, (x, y) -> Double.compare(y[2], x[2]));
+        final java.util.List<double[]> betReads = reads;
         final long g = ++pkGen;
         pkBanner = "กำลังคิด…";
         ui.post(() -> overlay.setPoker(fr, boxes, labs, "กำลังคิด…", ar));
@@ -634,10 +668,22 @@ public class CaptureService extends Service {
             int street = board.length == 0 ? 0 : board.length == 3 ? 1 : board.length == 4 ? 2 : 3;
             double top = tops[Math.max(0, Math.min(2, style))][street];
             java.util.Random rnd = new java.util.Random();
-            double e = PokerEval.equityRange(hand, board, opp, 25000, rnd, top);
+            // บอทที่ลงเงินใช้ช่วงไพ่จากขนาดเงินที่ลง ที่เหลือใช้ตามสไตล์
+            double[] tp = new double[opp];
+            for (int i = 0; i < opp; i++) tp[i] = i < betReads.size() ? Math.min(top, betReads.get(i)[0]) : top;
+            double e = PokerEval.equityRanges(hand, board, tp, 25000, rnd);
             double eRand = top < 0.999 ? PokerEval.equity(hand, board, opp, 25000, rnd) : e;
             if (g != pkGen) return;
-            String text = (boardMiss > 0 ? "⚠ ไพ่กลางอ่านไม่ออก " + boardMiss + " ใบ คำแนะนำอาจคลาด · " : "") + pokerAdvice(hand, board, opp, e, eRand, potAll, toCall, oppSeen);
+            String br = "";
+            if (!betReads.isEmpty()) {
+                double[] b0 = betReads.get(0);
+                double t0 = b0[0];
+                String feel = t0 <= 0.15 ? "ไพ่ดีมาก" : t0 <= 0.25 ? "ไพ่ดี" : t0 <= 0.4 ? "ไพ่กลาง ๆ ค่อนดี" : "ไพ่ไม่แรง/ลองเชิง";
+                br = " · บอทลง " + fmtAmt((long) b0[2]) + (board.length == 0 ? " (" + trimNum(b0[1]) + " เท่าของเงินน้อยสุด)" : b0[1] > 0 ? " (" + Math.round(b0[1] * 100) + "% ของกอง)" : "")
+                        + " → น่าจะ" + feel + " (ท็อป " + Math.round(t0 * 100) + "%)"
+                        + (b0[3] == 1 ? " · ตัวนี้ลงหนักบ่อย อาจบลัฟ" : b0[3] == 2 ? " · ตัวนี้นาน ๆ ลงหนักที ระวัง" : "");
+            }
+            String text = (boardMiss > 0 ? "⚠ ไพ่กลางอ่านไม่ออก " + boardMiss + " ใบ คำแนะนำอาจคลาด · " : "") + pokerAdvice(hand, board, opp, e, eRand, potAll, toCall, oppSeen) + br;
             pkBanner = text;
             ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
         });
@@ -703,6 +749,24 @@ public class CaptureService extends Service {
                 .append("% (").append(String.format(java.util.Locale.US, "%+.2f", e.draw)).append(" เท่า)");
         sb.append(" → ").append(e.draw > e.stay ? "จั่ว" : "ไม่จั่ว");
         return sb.toString();
+    }
+
+    /** ที่นั่งบอท (จำจากตำแหน่งเงินที่ลง) และนิสัยลงเงินหนัก */
+    private static final class Seat {
+        float x, y;
+        int firstHand = -1, lastHand = -1, lastBig = -1, big;
+    }
+
+    private final java.util.List<Seat> pkSeats = new java.util.ArrayList<>();
+    private int pkHandNo, pkLastHole = -1, pkLastBoardN;
+
+    private Seat seatFor(float x, float y, float h) {
+        for (Seat s : pkSeats) if (Math.abs(s.x - x) < h * 3 && Math.abs(s.y - y) < h * 3) return s;
+        Seat s = new Seat();
+        s.x = x;
+        s.y = y;
+        pkSeats.add(s);
+        return s;
     }
 
     /** 130000 → "130K", 1800000 → "1.8M" */

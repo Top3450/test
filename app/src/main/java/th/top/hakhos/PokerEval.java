@@ -246,7 +246,16 @@ public final class PokerEval {
      */
     public static double equityRange(int[] hand, int[] board, int opp, int iters, Random rnd, double top) {
         if (top >= 0.999) return equity(hand, board, opp, iters, rnd);
-        int lim = (int) Math.round(top * 1000);
+        double[] tops = new double[opp];
+        java.util.Arrays.fill(tops, top);
+        return equityRanges(hand, board, tops, iters, rnd);
+    }
+
+    /** เหมือน equityRange แต่คู่แข่งแต่ละคนมีช่วงไพ่ของตัวเอง (เช่น คนที่ลงเงินหนักถือไพ่ดีกว่า) */
+    public static double equityRanges(int[] hand, int[] board, double[] tops, int iters, Random rnd) {
+        int opp = tops.length;
+        int[] lims = new int[opp];
+        for (int o = 0; o < opp; o++) lims[o] = (int) Math.round(Math.min(1, tops[o]) * 1000);
         boolean[] used = new boolean[52];
         for (int c : hand) used[c] = true;
         for (int c : board) used[c] = true;
@@ -265,7 +274,7 @@ public final class PokerEval {
                 for (int tries = 0; tries < 60; tries++) {
                     int j1 = k + rnd.nextInt(nd - k), j2 = k + rnd.nextInt(nd - k - 1);
                     if (j2 >= j1) j2++;
-                    if (PF_PCT[classId(deck[j1], deck[j2])] <= lim || tries == 59) {
+                    if (PF_PCT[classId(deck[j1], deck[j2])] <= lims[o] || tries == 59) {
                         int t = deck[k]; deck[k] = deck[j1]; deck[j1] = t;
                         if (j2 == k) j2 = j1;
                         t = deck[k + 1]; deck[k + 1] = deck[j2]; deck[j2] = t;
