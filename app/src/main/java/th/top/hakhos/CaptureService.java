@@ -671,8 +671,10 @@ public class CaptureService extends Service {
             // บอทที่ลงเงินใช้ช่วงไพ่จากขนาดเงินที่ลง ที่เหลือใช้ตามสไตล์
             double[] tp = new double[opp];
             for (int i = 0; i < opp; i++) tp[i] = i < betReads.size() ? Math.min(top, betReads.get(i)[0]) : top;
-            double e = PokerEval.equityRanges(hand, board, tp, 25000, rnd);
-            double eRand = top < 0.999 ? PokerEval.equity(hand, board, opp, 25000, rnd) : e;
+            // คิดเร็วก่อน (โชว์ทันที) แล้วคิดละเอียดทับ: เห็นคำแนะนำแทบทันทีที่ไพ่เปลี่ยน
+            for (int iters : new int[]{2500, 25000}) {
+            double e = PokerEval.equityRanges(hand, board, tp, iters, rnd);
+            double eRand = top < 0.999 ? PokerEval.equity(hand, board, opp, iters, rnd) : e;
             if (g != pkGen) return;
             String br = "";
             if (!betReads.isEmpty()) {
@@ -684,8 +686,10 @@ public class CaptureService extends Service {
                         + (b0[3] == 1 ? " · ตัวนี้ลงหนักบ่อย อาจบลัฟ" : b0[3] == 2 ? " · ตัวนี้นาน ๆ ลงหนักที ระวัง" : "");
             }
             String text = (boardMiss > 0 ? "⚠ ไพ่กลางอ่านไม่ออก " + boardMiss + " ใบ คำแนะนำอาจคลาด · " : "") + pokerAdvice(hand, board, opp, e, eRand, potAll, toCall, oppSeen) + br;
+            if (g != pkGen) return;
             pkBanner = text;
             ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
+            }
         });
     }
 
@@ -1415,7 +1419,7 @@ public class CaptureService extends Service {
                 Log.e(TAG, "tick", t);
             }
             int md = sp.getInt("mode", 0);
-            if (running) bg.postDelayed(this, md == 3 ? 90 : md == 0 ? 100 : md >= 4 ? 300 : 250);   // สนุกเกอร์/หมากฮอส: อ่านถี่ แบบเรียลไทม์
+            if (running) bg.postDelayed(this, md == 3 ? 90 : md == 0 ? 100 : md >= 4 ? 60 : 250);   // อ่านถี่ แบบเรียลไทม์ (ไพ่: อ่านจบรอบแล้วเริ่มรอบใหม่เกือบทันที)
         }
     };
 
