@@ -867,7 +867,7 @@ public class CaptureService extends Service {
             double need = toCall / (double) (pot + toCall);
             sb.append(" · กอง ").append(fmtAmt(pot)).append(" ต้องตาม ").append(fmtAmt(toCall)).append(" → ต้องชนะ ≥ ").append(Math.round(need * 100))
                     .append("% เรามี ").append(Math.round(e * 100)).append("% ⇒ ");
-            if (e >= Math.max(need * 1.6, 0.5)) sb.append("เพิ่ม ~").append(fmtAmt(Math.round((pot + toCall) * 0.75))).append(" (3/4 กอง)");
+            if (e >= Math.max(need * 2.0, 0.5)) sb.append("เพิ่ม ~").append(fmtAmt(Math.round((pot + toCall) * 0.75))).append(" (3/4 กอง)");
             else if (e >= need + 0.03) sb.append("ตาม (คุ้ม)");
             else if (e >= need - 0.03) sb.append("ก้ำกึ่ง ตามได้ถ้าเงินที่เหลือในกองยังเยอะ");
             else sb.append("หมอบ (ไม่คุ้ม)");
@@ -875,7 +875,7 @@ public class CaptureService extends Service {
             double ratio = e * (opp + 1);
             sb.append(" · กอง ").append(fmtAmt(pot)).append(" ไม่ต้องตาม ⇒ ");
             if (e >= 0.7 || ratio >= 2.0) sb.append("เดิมพัน ~").append(fmtAmt(Math.round(pot * 0.75))).append(" (3/4 กอง)");
-            else if (ratio >= 1.4) sb.append("เดิมพัน ~").append(fmtAmt(Math.round(pot * 0.5))).append(" (ครึ่งกอง)");
+            else if (ratio >= 1.1) sb.append("เดิมพัน ~").append(fmtAmt(Math.round(pot * 0.5))).append(" (ครึ่งกอง)");
             else if (foldRate >= 0.5 && board.length >= 3)   // บอทเกมนี้หมอบง่าย: เดิมพันเล็ก ๆ ให้มันหมอบ
                 sb.append("เดิมพันลองเชิง ~").append(fmtAmt(Math.round(pot / 3.0))).append(" (บอทหมอบง่าย)");
             else sb.append("เช็ค");
@@ -896,14 +896,14 @@ public class CaptureService extends Service {
         if (pot > 0 && toCall > 0) {
             double need = toCall / (double) (pot + toCall);
             int np = (int) Math.round(need * 100);
-            String act = e >= Math.max(need * 1.6, 0.5) ? "เพิ่ม " + fmtAmt(Math.round((pot + toCall) * 0.75))
+            String act = e >= Math.max(need * 2.0, 0.5) ? "เพิ่ม " + fmtAmt(Math.round((pot + toCall) * 0.75))
                     : e >= need + 0.03 ? "ตาม" : e >= need - 0.03 ? "ตามได้ (ก้ำกึ่ง)" : "หมอบ";
             return act + " · ชนะ " + ep + "% ต้อง " + np + "%";
         }
         double ratio = e * (opp + 1);
         if (pot > 0) {
             String act = e >= 0.7 || ratio >= 2.0 ? "เดิมพัน " + fmtAmt(Math.round(pot * 0.75))
-                    : ratio >= 1.4 ? "เดิมพัน " + fmtAmt(Math.round(pot * 0.5))
+                    : ratio >= 1.1 ? "เดิมพัน " + fmtAmt(Math.round(pot * 0.5))
                     : foldRate >= 0.5 ? "ลองเชิง " + fmtAmt(Math.round(pot / 3.0)) : "เช็ค";
             return act + " · ชนะ " + ep + "%";
         }
@@ -939,7 +939,7 @@ public class CaptureService extends Service {
         }
         double ratio = e * (opp + 1);   // เทียบส่วนแบ่งเฉลี่ยถ้าทุกคนเท่ากัน
         String act = e >= 0.7 || ratio >= 2.0 ? "เพิ่มหนัก (2/3 ถึงเต็มกอง)"
-                : ratio >= 1.4 ? "เพิ่ม (ครึ่งกอง)"
+                : ratio >= 1.1 ? "เพิ่ม (ครึ่งกอง)"
                 : ratio >= 1.0 ? "ตาม / เช็ค" : "เช็คได้ก็เช็ค ถ้าต้องลงเงินให้หมอบ";
         sb.append(" · ชนะ ").append(Math.round(e * 100)).append("% (คู่แข่ง ").append(opp);
         if (Math.abs(eRand - e) >= 0.03) sb.append(", ถ้าบอทถือมั่ว ").append(Math.round(eRand * 100)).append("%");
