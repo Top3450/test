@@ -379,7 +379,9 @@ public class CaptureService extends Service {
             if (!same) holdBoard.clear();
             holdHand = new java.util.ArrayList<>(r.hand);
             holdHandT = now;
-        } else if (holdHand.size() == 2 && now - holdHandT < 2500 && r.board.size() >= holdBoard.size()) {
+        } else if (holdHand.size() == 2 && now - holdHandT < 60000 && r.board.size() >= holdBoard.size()
+                && ids(r.board).containsAll(ids(holdBoard))) {
+            // มือเดิม (ไพ่กลางยังเป็นชุดเดิม/เพิ่มขึ้น): ตอนโชว์เกมหรี่ไพ่เรา อ่านไม่ออก ใช้ไพ่ที่เห็นตอนต้นมือแทน
             r.hand.clear();
             r.hand.addAll(holdHand);
         }

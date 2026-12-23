@@ -1121,7 +1121,9 @@ public final class PokerVision {
 
     private static boolean chipBlue(int c) {
         int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
-        return b >= 130 && b - r >= 90 && r <= 100 && g >= 45 && g <= 140;
+        boolean blue = b >= 130 && b - r >= 90 && r <= 100 && g >= 45 && g <= 140;
+        boolean orange = r >= 225 && g >= 140 && g <= 200 && b <= 80;   // ชิปสีส้ม/ทอง (โต๊ะเดิมพันสูง)
+        return blue || orange;
     }
 
     /**
@@ -1250,7 +1252,10 @@ public final class PokerVision {
                 float d = dist(f, asp, hl, tp);
                 if (d < bd) { bd = d; lb = tp.label; }
             }
-            if (bd > 0.5f) break;
+            if (bd > 0.5f) {
+                if (glyphs == 0) continue;   // เศษขอบชิปก่อนตัวเลขตัวแรก ข้ามไป
+                break;
+            }
             tot += bd;
             glyphs++;
             sb.append(lb < 10 ? (char) ('0' + lb) : "KMB".charAt(lb - 10));
@@ -1539,7 +1544,8 @@ public final class PokerVision {
             int c = P.rgb(x, y), rr = (c >> 16) & 255, gg = (c >> 8) & 255, bb = c & 255;
             int mx = Math.max(rr, Math.max(gg, bb)), mn = Math.min(rr, Math.min(gg, bb));
             if (mx - mn > 28 || mn < 95 || mx > 185) return c;
-            return Math.min(255, rr * 9 / 5) << 16 | Math.min(255, gg * 9 / 5) << 8 | Math.min(255, bb * 9 / 5);
+            // หน้าไพ่ที่ถูกหรี่เหลือ ~115–140 → ดันกลับให้ขาว (~240+)
+            return Math.min(255, rr * 21 / 10) << 16 | Math.min(255, gg * 21 / 10) << 8 | Math.min(255, bb * 21 / 10);
         };
         int y0 = ft + fh / 10, hh = fh - fh / 10;   // แถบไพ่กลางลงไปถึงไพ่ในมือ (ตอนโชว์ เกมหรี่ทั้งสองที่)
         // อ่านซ้ำเฉพาะเมื่อมีพื้นเทาเรียบขนาดราวหน้าไพ่จริง ๆ (ประหยัดแรงเครื่อง)
