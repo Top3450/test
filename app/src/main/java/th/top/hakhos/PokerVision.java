@@ -1541,7 +1541,7 @@ public final class PokerVision {
             if (mx - mn > 28 || mn < 95 || mx > 185) return c;
             return Math.min(255, rr * 9 / 5) << 16 | Math.min(255, gg * 9 / 5) << 8 | Math.min(255, bb * 9 / 5);
         };
-        int y0 = ft + fh / 5, hh = fh * 3 / 5;   // แถบกลางจอ (ไพ่กลางอยู่แถวนี้)
+        int y0 = ft + fh / 10, hh = fh - fh / 10;   // แถบไพ่กลางลงไปถึงไพ่ในมือ (ตอนโชว์ เกมหรี่ทั้งสองที่)
         // อ่านซ้ำเฉพาะเมื่อมีพื้นเทาเรียบขนาดราวหน้าไพ่จริง ๆ (ประหยัดแรงเครื่อง)
         float ch = 0;
         for (Card c : r.all) ch = Math.max(ch, c.h);
@@ -1555,7 +1555,9 @@ public final class PokerVision {
             if (n > bestN || (n == bestN && a.h > bestH)) { bestN = n; bestH = a.h; gy0 = Math.round(a.y - a.h * 0.3f); gy1 = Math.round(a.y + a.h * 1.5f); }
         }
         int gray = 0;
-        for (int y = Math.max(ft, gy0); y < Math.min(ft + fh, gy1); y += 6)
+        // นับพื้นเทาในแถวไพ่กลาง + แถบล่าง (ไพ่ในมือ)
+        gray += grayCount(P, fl, fw, Math.max(ft, Math.round(ft + fh * 0.55f)), ft + fh);
+        for (int y = Math.max(ft, gy0); y < Math.min(ft + fh, Math.min(gy1, Math.round(ft + fh * 0.55f))); y += 6)
             for (int x = fl; x < fl + fw; x += 6) {
                 int c = P.rgb(x, y), rr = (c >> 16) & 255, gg = (c >> 8) & 255, bb = c & 255;
                 int mx = Math.max(rr, Math.max(gg, bb)), mn = Math.min(rr, Math.min(gg, bb));
@@ -1569,6 +1571,25 @@ public final class PokerVision {
                 if (Math.abs(o.x - c.x) < o.h * 0.5f && Math.abs(o.y - c.y) < o.h * 0.5f) { dup = true; break; }
             if (!dup) r.all.add(c);
         }
+    }
+
+    private static int grayCount(BoardReader.Pixels P, int fl, int fw, int y0, int y1) {
+        int n = 0;
+        for (int y = y0; y < y1; y += 6)
+            for (int x = fl; x < fl + fw; x += 6) {
+                int c = P.rgb(x, y), rr = (c >> 16) & 255, gg = (c >> 8) & 255, bb = c & 255;
+                int mx = Math.max(rr, Math.max(gg, bb)), mn = Math.min(rr, Math.min(gg, bb));
+                if (mx - mn <= 28 && mn >= 95 && mx <= 185) n++;
+            }
+        return n;
+    }
+
+    /** ต้องอ่านไพ่ที่ถูกหรี่ไหม: ไพ่กลางยังไม่ครบ 5 หรือยังไม่เห็นไพ่ 2 ใบในครึ่งล่าง (ไพ่ในมือ) */
+    public static boolean needDimPass(Read r, int ft, int fh) {
+        if (boardRowCount(r) < 5) return true;
+        int low = 0;
+        for (Card c : r.all) if (c.y > ft + fh * 0.5f) low++;
+        return low < 2;
     }
 
     /** นับไพ่ที่อ่านได้ซึ่งอยู่แถวเดียวกันขนาดเท่ากันมากที่สุด (ไว้ดูว่าไพ่กลางครบ 5 หรือยัง) */
