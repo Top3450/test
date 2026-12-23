@@ -705,7 +705,18 @@ public class CaptureService extends Service {
             double fr0 = learn.foldRate();
             br += " · เทรนแล้ว " + learn.hands + " มือ เห็นโชว์ " + learn.shows + " ครั้ง"
                     + (fr0 >= 0 ? " · บอทหมอบเมื่อเจอเราเดิมพัน " + Math.round(fr0 * 100) + "%" : "");
-            String text = (boardMiss > 0 ? "⚠ ไพ่กลางอ่านไม่ออก " + boardMiss + " ใบ คำแนะนำอาจคลาด · " : "") + pokerAdvice(hand, board, opp, e, eRand, potAll, toCall, oppSeen, learn.foldRate()) + br;
+            String text;
+            if (sp.getBoolean("pkDetail", false))
+                text = (boardMiss > 0 ? "⚠ ไพ่กลางอ่านไม่ออก " + boardMiss + " ใบ คำแนะนำอาจคลาด · " : "") + pokerAdvice(hand, board, opp, e, eRand, potAll, toCall, oppSeen, learn.foldRate()) + br;
+            else {   // แบบสั้น: ทำอะไร + เหตุผลสั้น ๆ บรรทัดเดียว
+                String tag = "";
+                if (!betReads.isEmpty()) {
+                    double[] b0 = betReads.get(0);
+                    if (b0[3] == 1) tag = " · บอทชอบบลัฟ";
+                    else if (b0[0] <= 0.2) tag = " · บอทน่าจะไพ่ดี";
+                }
+                text = (boardMiss > 0 ? "⚠ไพ่กลางไม่ครบ · " : "") + pokerShort(hand, board, opp, e, potAll, toCall, learn.foldRate()) + tag;
+            }
             if (g != pkGen) return;
             pkBanner = text;
             ui.post(() -> overlay.setPoker(fr, boxes, labs, text, ar));
@@ -870,6 +881,34 @@ public class CaptureService extends Service {
             else sb.append("เช็ค");
         }
         return sb.toString();
+    }
+
+    /** คำแนะนำแบบสั้น เช่น "ตาม · ชนะ 45% ต้อง 29%" / "หมอบ · ไพ่ท็อป 90%" / "เดิมพัน 20K · ชนะ 62%" */
+    private static String pokerShort(int[] hand, int[] board, int opp, double e, long pot, long toCall, double foldRate) {
+        int ep = (int) Math.round(e * 100);
+        if (board.length == 0) {
+            double t = PokerEval.preflopTop(hand[0], hand[1]);
+            double play = opp <= 1 ? 60 : opp == 2 ? 40 : opp <= 4 ? 25 : 18;
+            double raise = opp <= 1 ? 20 : opp == 2 ? 12 : opp <= 4 ? 8 : 5;
+            String act = t <= raise / 2 ? "เพิ่มหนัก 3–4BB" : t <= raise ? "เพิ่ม 2–3BB" : t <= play ? (toCall > 0 ? "ตาม" : "เช็ค/ตาม") : (toCall > 0 ? "หมอบ" : "เช็ค");
+            return act + " · ไพ่ท็อป " + Math.max(1, Math.round(t)) + "%";
+        }
+        if (pot > 0 && toCall > 0) {
+            double need = toCall / (double) (pot + toCall);
+            int np = (int) Math.round(need * 100);
+            String act = e >= Math.max(need * 1.6, 0.5) ? "เพิ่ม " + fmtAmt(Math.round((pot + toCall) * 0.75))
+                    : e >= need + 0.03 ? "ตาม" : e >= need - 0.03 ? "ตามได้ (ก้ำกึ่ง)" : "หมอบ";
+            return act + " · ชนะ " + ep + "% ต้อง " + np + "%";
+        }
+        double ratio = e * (opp + 1);
+        if (pot > 0) {
+            String act = e >= 0.7 || ratio >= 2.0 ? "เดิมพัน " + fmtAmt(Math.round(pot * 0.75))
+                    : ratio >= 1.4 ? "เดิมพัน " + fmtAmt(Math.round(pot * 0.5))
+                    : foldRate >= 0.5 ? "ลองเชิง " + fmtAmt(Math.round(pot / 3.0)) : "เช็ค";
+            return act + " · ชนะ " + ep + "%";
+        }
+        String act = ratio >= 2.0 ? "เพิ่ม" : ratio >= 1.3 ? "ตาม" : ratio >= 0.8 ? "เช็ค (โดนเพิ่มหนักให้หมอบ)" : "เช็คได้เช็ค ไม่งั้นหมอบ";
+        return act + " · ชนะ " + ep + "%";
     }
 
     private static String pokerAdviceBase(int[] hand, int[] board, int opp, double e, double eRand) {
