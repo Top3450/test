@@ -874,7 +874,7 @@ public class CaptureService extends Service {
         } else if (pot > 0 && toCall == 0) {
             double ratio = e * (opp + 1);
             sb.append(" · กอง ").append(fmtAmt(pot)).append(" ไม่ต้องตาม ⇒ ");
-            if (e >= 0.7 || ratio >= 2.0) sb.append("เดิมพัน ~").append(fmtAmt(Math.round(pot * 0.75))).append(" (3/4 กอง)");
+            if (e >= 0.7 || ratio >= 1.7) sb.append("เดิมพัน ~").append(fmtAmt(Math.round(pot * 0.75))).append(" (3/4 กอง)");
             else if (ratio >= 1.1) sb.append("เดิมพัน ~").append(fmtAmt(Math.round(pot * 0.5))).append(" (ครึ่งกอง)");
             else if (foldRate >= 0.5 && board.length >= 3)   // บอทเกมนี้หมอบง่าย: เดิมพันเล็ก ๆ ให้มันหมอบ
                 sb.append("เดิมพันลองเชิง ~").append(fmtAmt(Math.round(pot / 3.0))).append(" (บอทหมอบง่าย)");
@@ -902,7 +902,7 @@ public class CaptureService extends Service {
         }
         double ratio = e * (opp + 1);
         if (pot > 0) {
-            String act = e >= 0.7 || ratio >= 2.0 ? "เดิมพัน " + fmtAmt(Math.round(pot * 0.75))
+            String act = e >= 0.7 || ratio >= 1.7 ? "เดิมพัน " + fmtAmt(Math.round(pot * 0.75))
                     : ratio >= 1.1 ? "เดิมพัน " + fmtAmt(Math.round(pot * 0.5))
                     : foldRate >= 0.5 ? "ลองเชิง " + fmtAmt(Math.round(pot / 3.0)) : "เช็ค";
             return act + " · ชนะ " + ep + "%";
