@@ -453,7 +453,7 @@ public class CaptureService extends Service {
         if (calibrating || reader == null) return;
         if (pv == null) pv = buildPoker();
         loadDummyMem();
-        learn.load(learnFile());
+        if (!learnLoaded) { learnLoaded = true; learn.load(learnFile()); }
         Image img = reader.acquireLatestImage();
         if (img == null) return;
         PokerVision.Read r;
@@ -486,6 +486,30 @@ public class CaptureService extends Service {
                 FH = Math.min(h - T, Math.round(sp.getFloat(orient + "pk_h", 0)));
                 frame = new float[]{L, T, FW, FH};
             }
+            // เช็กเร็ว ๆ ว่าภาพขยับไหม (จุดตัวอย่าง 48×24): ขยับ = รอ, นิ่งแล้ว = อ่านทันทีครั้งเดียว, นิ่งเหมือนเดิม = ไม่ต้องอ่านซ้ำ
+            int[] lum = new int[48 * 24];
+            for (int gy = 0; gy < 24; gy++)
+                for (int gx = 0; gx < 48; gx++) {
+                    int c = P.rgb(L + (gx * 2 + 1) * FW / 96, T + (gy * 2 + 1) * FH / 48);
+                    lum[gy * 48 + gx] = (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10;
+                }
+            int changed = 0;
+            if (pkLum != null) for (int i = 0; i < lum.length; i++) if (Math.abs(lum[i] - pkLum[i]) > 24) changed++;
+            pkLum = lum;
+            long nowT = android.os.SystemClock.uptimeMillis();
+            boolean moving = changed > lum.length * 0.02f;
+            if (moving) {
+                if (pkMoveSince == 0) pkMoveSince = nowT;
+                pkStaticDone = false;
+                // ขยับนานเกิน 1.2 วิ (มีอะไรเคลื่อนไหวตลอด) ก็อ่านไปเลย ใช้แบบเห็นเหมือนกัน 2 ภาพ
+                if (nowT - pkMoveSince < 1200) return;   // (finally ปิดภาพให้เอง)
+            } else {
+                pkMoveSince = 0;
+                if (pkStaticDone && nowT - pkStaticReadT < 1500) return;   // ภาพเดิม อ่านไปแล้ว
+            }
+            pkStaticRead = !moving;
+            pkStaticDone = true;
+            pkStaticReadT = nowT;
             pv.keepDup = sp.getInt("mode", 0) == 4;
             r = pv.read(P, L, T, FW, FH);
             overlay.holdem = sp.getInt("mode", 0) == 4;
@@ -578,7 +602,8 @@ public class CaptureService extends Service {
         final java.util.List<int[]> ar = r.areas;
         // ต้องเห็นไพ่เหมือนเดิม 2 ภาพติดกัน (กันภาพตอนแจกไพ่) แต่ตัวเลขเงิน/จำนวนบอทที่กะพริบ ไม่ต้องรอนิ่ง
         String cardSig = sig.indexOf('|', sig.indexOf('|') + 1) >= 0 ? sig.substring(0, sig.indexOf('|', sig.indexOf('|') + 1)) : sig;
-        boolean stable = gmode == 4 ? cardSig.equals(pkPrevCards) : sig.equals(pkPrev);
+        // ภาพนิ่งแล้ว (เช็กจากจุดตัวอย่าง) = เชื่อได้เลยจากภาพเดียว ไม่ต้องรออ่านซ้ำ
+        boolean stable = pkStaticRead || (gmode == 4 ? cardSig.equals(pkPrevCards) : sig.equals(pkPrev));
         pkPrev = sig;
         pkPrevCards = cardSig;
         if (!stable || sig.equals(pkShown)) {
@@ -840,6 +865,11 @@ public class CaptureService extends Service {
     private float pkCx, pkCy;
     /** เรียนนิสัยบอทจากมือที่เล่นจริง (เก็บในเครื่อง) */
     private final PokerLearn learn = new PokerLearn();
+    private boolean learnLoaded;
+    // ภาพนิ่ง/ภาพขยับ (เช็กแบบเร็วก่อนอ่านไพ่จริง)
+    private int[] pkLum;
+    private boolean pkStaticDone, pkStaticRead;
+    private long pkMoveSince, pkStaticReadT;
 
     private Seat seatFor(int sector) {
         if (pkSeats[sector] == null) pkSeats[sector] = new Seat();

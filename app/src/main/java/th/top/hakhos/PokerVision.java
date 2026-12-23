@@ -1558,8 +1558,10 @@ public final class PokerVision {
             if (n > bestN || (n == bestN && a.h > bestH)) { bestN = n; bestH = a.h; gy0 = Math.round(a.y - a.h * 0.3f); gy1 = Math.round(a.y + a.h * 1.5f); }
         }
         int gray = 0;
-        // นับพื้นเทาในแถวไพ่กลาง + แถบล่าง (ไพ่ในมือ)
-        gray += grayCount(P, fl, fw, Math.max(ft, Math.round(ft + fh * 0.55f)), ft + fh);
+        // แถบล่าง (ไพ่ในมือ) นับเฉพาะตอนยังไม่เห็นไพ่ในมือ (รูปโปรไฟล์สีเทาของเราอยู่แถวนั้นตลอด จะทำให้อ่านซ้ำทุกภาพ)
+        int low = 0;
+        for (Card c : r.all) if (c.y > ft + fh * 0.5f) low++;
+        if (low < 2) gray += grayCount(P, fl, fw, Math.max(ft, Math.round(ft + fh * 0.55f)), ft + fh);
         for (int y = Math.max(ft, gy0); y < Math.min(ft + fh, Math.min(gy1, Math.round(ft + fh * 0.55f))); y += 6)
             for (int x = fl; x < fl + fw; x += 6) {
                 int c = P.rgb(x, y), rr = (c >> 16) & 255, gg = (c >> 8) & 255, bb = c & 255;
