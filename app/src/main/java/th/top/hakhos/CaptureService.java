@@ -366,7 +366,44 @@ public class CaptureService extends Service {
         }
     }
     private PokerVision pv;
-    private String pkPrev = "", pkShown = "", pkBanner;
+    private String pkPrev = "", pkPrevCards = "", pkShown = "", pkBanner;
+    // ไพ่ที่เพิ่งเห็น (โป๊กเกอร์): ถ้าภาพถัดไปพลาดไปแวบเดียว ใช้ของเดิมแทน
+    private java.util.List<PokerVision.Card> holdHand = new java.util.ArrayList<>(), holdBoard = new java.util.ArrayList<>();
+    private long holdHandT, holdBoardT;
+
+    private void holdCards(PokerVision.Read r) {
+        long now = android.os.SystemClock.uptimeMillis();
+        // ไพ่ในมือเปลี่ยนเป็นคนละชุด = มือใหม่ ล้างของเดิม
+        if (r.hand.size() == 2) {
+            boolean same = holdHand.size() == 2 && ids(holdHand).equals(ids(r.hand));
+            if (!same) holdBoard.clear();
+            holdHand = new java.util.ArrayList<>(r.hand);
+            holdHandT = now;
+        } else if (holdHand.size() == 2 && now - holdHandT < 2500 && r.board.size() >= holdBoard.size()) {
+            r.hand.clear();
+            r.hand.addAll(holdHand);
+        }
+        // ไพ่กลางในมือเดียวกันมีแต่เพิ่ม: อ่านได้น้อยลงแวบเดียว (ไพ่เดิมที่อ่านได้เป็นส่วนหนึ่งของที่จำไว้) = ใช้ที่จำไว้
+        if (r.board.size() >= holdBoard.size()) {
+            if (!r.board.isEmpty() || now - holdBoardT > 2500) { holdBoard = new java.util.ArrayList<>(r.board); holdBoardT = now; }
+        } else if (!r.board.isEmpty() && now - holdBoardT < 2500 && ids(holdBoard).containsAll(ids(r.board))) {
+            r.board.clear();
+            r.board.addAll(holdBoard);
+        } else {
+            holdBoard = new java.util.ArrayList<>(r.board);
+            holdBoardT = now;
+        }
+        r.all.clear();
+        r.all.addAll(r.board);
+        r.all.addAll(r.hand);
+    }
+
+    private static java.util.List<Integer> ids(java.util.List<PokerVision.Card> cs) {
+        java.util.List<Integer> o = new java.util.ArrayList<>();
+        for (PokerVision.Card c : cs) o.add(c.card());
+        java.util.Collections.sort(o);
+        return o;
+    }
     private int pkMsg;
     private volatile long pkGen;
 
@@ -453,6 +490,7 @@ public class CaptureService extends Service {
             if (sp.getInt("mode", 0) == 4) {
                 if (PokerVision.needDimPass(r, T, FH)) pv.readDimmed(r, P, L, T, FW, FH);   // ไพ่ที่เกมหรี่ไว้ (ไพ่กลาง/ไพ่ในมือ)
                 PokerVision.holdemFilter(r, L + FW / 2f, T, FH);   // ทิ้งสิ่งที่ไม่ใช่ไพ่กลาง/ไพ่ในมือ
+                holdCards(r);   // ภาพที่พลาดไปแค่แวบเดียว (แอนิเมชัน/ป้ายบัง) ใช้ไพ่ที่เพิ่งเห็นแทน
                 // โป๊กเกอร์: เงินที่มีชิปฟ้าอยู่หน้า (ป้ายเข้ม = กองกลาง ป้ายสว่าง = เงินที่แต่ละคนลงรอบนี้) และนับบอทที่ยังถือไพ่คว่ำ
                 float ch = 0, bx = L + FW / 2f, bBottom = T + FH / 2f;
                 if (!r.board.isEmpty()) {
@@ -536,8 +574,11 @@ public class CaptureService extends Service {
         final int[] botsSeen = botCards;
         final float[] fr = frame;
         final java.util.List<int[]> ar = r.areas;
-        boolean stable = sig.equals(pkPrev);   // ต้องเห็นเหมือนเดิม 2 ภาพติดกัน (กันภาพตอนแจกไพ่/แอนิเมชัน)
+        // ต้องเห็นไพ่เหมือนเดิม 2 ภาพติดกัน (กันภาพตอนแจกไพ่) แต่ตัวเลขเงิน/จำนวนบอทที่กะพริบ ไม่ต้องรอนิ่ง
+        String cardSig = sig.indexOf('|', sig.indexOf('|') + 1) >= 0 ? sig.substring(0, sig.indexOf('|', sig.indexOf('|') + 1)) : sig;
+        boolean stable = gmode == 4 ? cardSig.equals(pkPrevCards) : sig.equals(pkPrev);
         pkPrev = sig;
+        pkPrevCards = cardSig;
         if (!stable || sig.equals(pkShown)) {
             final String b = pkBanner;
             ui.post(() -> overlay.setPoker(fr, boxes, labs, b, ar));
