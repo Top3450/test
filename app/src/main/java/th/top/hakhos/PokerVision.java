@@ -1430,7 +1430,7 @@ public final class PokerVision {
                 chain.add(b);
             }
             if (!chain.contains(a) || chain.size() < 3) continue;
-            if (fh > 0 && (a.y < ft + fh * 0.12f || a.y > ft + fh * 0.75f)) continue;   // ไพ่กลางอยู่กลางโต๊ะ
+            if (fh > 0 && (a.y < ft + fh * 0.04f || a.y > ft + fh * 0.75f)) continue;   // ไพ่กลางอยู่กลางโต๊ะ
             while (chain.size() > 5) {   // เกิน 5: ตัดใบที่ห่างกลางโต๊ะที่สุด
                 Card f = Math.abs(chain.get(0).x - cx) > Math.abs(chain.get(chain.size() - 1).x - cx) ? chain.get(0) : chain.get(chain.size() - 1);
                 chain.remove(f);
@@ -1461,15 +1461,12 @@ public final class PokerVision {
                 if (q <= 0.6f || q >= 1.66f || Math.abs(b.y - a.y) >= hh * 0.6f) continue;
                 if (Math.abs(a.x - b.x) > hh * 6f) continue;
                 float avgH = (a.h + b.h) / 2, my = (a.y + b.y) / 2, mx = (a.x + b.x) / 2;
-                if (board.isEmpty() && fh > 0 && my < ft + fh * 0.55f) continue;   // ไม่เห็นไพ่กลาง: ไพ่เราต้องอยู่ครึ่งล่าง (กันเอาไพ่กลางมาเป็นไพ่ในมือ)
-                float sc = avgH - Math.abs(a.x - b.x) * 0.02f + my * 0.01f - Math.abs(mx - cx) * 0.01f;
+                // ไม่เห็นไพ่กลาง: เลือกคู่ที่อยู่ต่ำสุด (ไพ่เราอยู่ล่าง) / เห็นไพ่กลาง: คู่ที่ใหญ่สุด (ตอนโชว์มีไพ่บอทด้วย)
+                float sc = board.isEmpty() ? my - Math.abs(a.x - b.x) * 0.02f
+                        : avgH - Math.abs(a.x - b.x) * 0.02f + my * 0.01f - Math.abs(mx - cx) * 0.01f;
                 if (sc > bestPair) { bestPair = sc; h1 = a; h2 = b; }
             }
-        // ยังไม่เจอ: ใช้ไพ่ในมือที่ตัวอ่านแยกไว้เอง (ถ้ามี 2 ใบและไม่อยู่ในแถวไพ่กลาง)
-        if (h1 == null && r.hand.size() == 2 && !board.contains(r.hand.get(0)) && !board.contains(r.hand.get(1)) && r.hand.get(0).card() != r.hand.get(1).card()) {
-            h1 = r.hand.get(0);
-            h2 = r.hand.get(1);
-        }
+        // ไม่มีการเดาไพ่ในมือจากอย่างอื่น: ภาพที่พลาด แอพใช้ไพ่ที่เพิ่งเห็นในมือเดียวกันแทน (holdCards)
         // ไพ่ซ้ำ (ใบเดียวกันสองที่) = อ่านผิดแน่ ทิ้งใบในแถวกลาง
         if (h1 != null)
             for (int i = board.size() - 1; i >= 0; i--)
